@@ -6,8 +6,8 @@ import { db } from '$lib/server/db';
 import { cassavaReceipts } from '$lib/server/db/schema/cassava';
 import { productionEntries } from '$lib/server/db/schema/production';
 import { products } from '$lib/server/db/schema/product';
-import { sales } from '$lib/server/db/schema/sales';
-import { sql, eq, isNull } from 'drizzle-orm';
+import { sales, saleItems } from '$lib/server/db/schema/sales';
+import { sql, eq, isNull, and } from 'drizzle-orm';
 
 export const load: PageServerLoad = async (event) => {
 	try {
@@ -18,32 +18,57 @@ export const load: PageServerLoad = async (event) => {
 		const [cassavaOut] = await db.select({ total: sql<string>`COALESCE(SUM(cassava_used_kg::numeric), 0)` }).from(productionEntries).where(isNull(productionEntries.deletedAt)).limit(1);
 		const cassavaStock = Math.max(0, Number(cassavaIn?.total || 0) - Number(cassavaOut?.total || 0));
 
-		// Total berat bersih dari penimbangan tepung (sales) yang sudah dikonfirmasi
-		const [totalWeighed] = await db
-			.select({ total: sql<string>`COALESCE(SUM(net_weight::numeric), 0)` })
-			.from(sales)
-			.where(eq(sales.status, 'confirmed'))
-			.limit(1);
-		const totalWeighedKg = Number(totalWeighed?.total || 0);
-
-		// Hitung total berat stok produk jadi di gudang
-		const productStockKg = (result.items || []).reduce((sum, item: any) => {
-			const stock = Number(item.currentStock || 0);
-			const unit = (item.unit || '').toUpperCase();
+		// Total stok tepung tapioka dihitung langsung dari akumulasi stok produk tepung (dalam satuan dasar kg)
+		const totalTapiocaStockKg = (result.items || []).reduce((sum, item: any) => {
 			const name = (item.productName || item.name || '').toLowerCase();
-			if (unit === 'SAK' || unit.includes('SAK')) {
-				const match = name.match(/(\d+)\s*kg/);
-				const sakWeight = match ? Number(match[1]) : 25;
-				return sum + (stock * sakWeight);
+			if (name.includes('tepung') || name.includes('tapioka')) {
+				return sum + Number(item.currentStock || 0);
 			}
-			return sum + stock;
+			return sum;
 		}, 0);
 
-		// Total stok tepung tapioka = stok produk di gudang + total hasil penimbangan tepung bersih
-		const totalTapiocaStockKg = totalWeighedKg > 0 ? totalWeighedKg : productStockKg;
+		// Hitung jumlah karung riil dari data timbangan tepung yang berstatus confirmed
+		// 1) Ambil dari item penjualan/timbangan karung
+		const sackStats = await db
+			.select({
+				productId: sales.product_id,
+				saleNumber: sales.sale_number,
+				sackCount: sql<number>`count(${saleItems.id})::int`
+			})
+			.from(sales)
+			.leftJoin(saleItems, eq(sales.id, saleItems.sale_id))
+			.where(eq(sales.status, 'confirmed'))
+			.groupBy(sales.product_id, sales.sale_number);
+
+		// 2) Hitung total karung per produk
+		const sackMap = new Map<string, number>();
+		for (const stat of sackStats) {
+			if (stat.productId) {
+				const current = sackMap.get(stat.productId) ?? 0;
+				// Jika dokumen penimbangan masuk (TMB-), bertambah karungnya
+				if (stat.saleNumber?.startsWith('TMB-')) {
+					sackMap.set(stat.productId, current + Number(stat.sackCount || 0));
+				}
+				// Jika dokumen penjualan (SALE-), berkurang karungnya
+				else if (stat.saleNumber?.startsWith('SALE-')) {
+					sackMap.set(stat.productId, Math.max(0, current - Number(stat.sackCount || 0)));
+				} else {
+					// Fallback jika ada kode lain tapi status confirmed
+					sackMap.set(stat.productId, current + Number(stat.sackCount || 0));
+				}
+			}
+		}
+
+		const itemsWithSacks = (result.items || []).map((item: any) => {
+			const realSackCount = sackMap.get(item.id) ?? 0;
+			return {
+				...item,
+				realSackCount
+			};
+		});
 
 		return {
-			items: result.items,
+			items: itemsWithSacks,
 			pagination: result.pagination,
 			products: allProducts.items,
 			query,
@@ -86,19 +111,65 @@ export const actions: Actions = {
 		const formData = await event.request.formData();
 		let qty = Number(formData.get('quantityChange')?.toString() ?? '0');
 		const movementType = formData.get('movementType')?.toString() ?? 'MANUAL_IN';
-		if (movementType === 'MANUAL_OUT' && qty > 0) qty = -qty;
+		const productId = formData.get('productId')?.toString() ?? '';
+		const reason = formData.get('reason')?.toString()?.trim() || '';
+		const note = formData.get('note')?.toString()?.trim() || '';
+
+		if (!productId) {
+			return fail(400, { message: 'Produk wajib dipilih' });
+		}
+		if (qty <= 0) {
+			return fail(400, { message: 'Jumlah kuantitas harus lebih dari 0' });
+		}
+
+		// Ambil data produk untuk cek apakah produk tepung
+		const [product] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+		const isFlourProduct = product && ((product.name || '').toLowerCase().includes('tepung') || (product.name || '').toLowerCase().includes('tapioka'));
+
+		// Aturan Alur 2 untuk produk tepung:
+		// 1. Stok Masuk: Input manual biasa dinonaktifkan. Hanya boleh koreksi (ADJUSTMENT) dengan alasan jelas.
+		if (isFlourProduct && movementType === 'MANUAL_IN') {
+			return fail(400, {
+				message: 'Stok masuk untuk tepung tapioka hanya dicatat melalui modul Penimbangan Tepung atau via Penyesuaian/Koreksi.'
+			});
+		}
+
+		// 2. Jika tipe ADJUSTMENT / koreksi, alasan wajib diisi (minimal 10 karakter)
+		if (movementType === 'ADJUSTMENT' && (!reason || reason.length < 10)) {
+			return fail(400, {
+				message: 'Alasan penyesuaian/koreksi stok wajib diisi minimal 10 karakter.'
+			});
+		}
+
+		// 3. Stok Keluar: jika produk tepung, pilihan alasan dibatasi ke Rusak, Sampel, atau Koreksi.
+		// Penjualan komersial dicatat melalui modul Penjualan / Pesanan.
+		if (movementType === 'MANUAL_OUT') {
+			if (isFlourProduct) {
+				const allowedReasons = ['Rusak', 'Sampel', 'Koreksi'];
+				const selectedCategory = formData.get('outCategory')?.toString() || '';
+				if (!allowedReasons.includes(selectedCategory)) {
+					return fail(400, {
+						message: 'Pengeluaran stok tepung manual dibatasi hanya untuk: Rusak, Sampel, atau Koreksi. Penjualan dicatat via Pesanan/Penjualan.'
+					});
+				}
+			}
+			qty = -qty;
+		}
+
+		const combinedReason = reason || (formData.get('outCategory')?.toString() ? `Pengeluaran: ${formData.get('outCategory')?.toString()}` : undefined);
 		const input = {
-			productId: formData.get('productId')?.toString() ?? '',
+			productId,
 			quantityChange: qty,
 			movementType,
 			movementDate: formData.get('movementDate')?.toString() || undefined,
-			note: formData.get('note')?.toString() || undefined,
-			reason: formData.get('reason')?.toString() || undefined
+			note: note || undefined,
+			reason: combinedReason
 		} as any;
+
 		try {
 			await stockService.addMovement(input, event.locals.user?.id);
 		} catch (e) {
-			return { message: e instanceof Error ? e.message : 'Gagal', success: false };
+			return fail(400, { message: e instanceof Error ? e.message : 'Gagal mencatat stok' });
 		}
 		return { success: true, message: 'Pergerakan stok berhasil dicatat' };
 	}

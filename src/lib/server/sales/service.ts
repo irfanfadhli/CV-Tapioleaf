@@ -16,10 +16,10 @@ function formatError(e: unknown): string {
 	return e instanceof Error ? e.message : 'Terjadi kesalahan';
 }
 
-async function generateSaleNumber(): Promise<string> {
+async function generateTransactionNumber(entryType: 'weighing' | 'sale' = 'weighing'): Promise<string> {
 	const today = new Date();
 	const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
-	const prefix = `SALE-${dateStr}-`;
+	const prefix = entryType === 'weighing' ? `TMB-${dateStr}-` : `SALE-${dateStr}-`;
 
 	const lastSale = await db
 		.select({ sale_number: sales.sale_number })
@@ -76,8 +76,14 @@ export async function createSale(input: CreateSaleInput, userId?: string) {
 	let data: CreateSaleInput;
 	try { data = createSaleSchema.parse(input); } catch (e) { throw new Error(formatError(e)); }
 
-	const saleNumber = await generateSaleNumber();
-	const calc = calculateSale(data.sackWeights, data.taraPerSack, data.pricePerKg, data.kuliFeePerSack);
+	const isWeighingOnly = data.entryType === 'weighing';
+	const saleNumber = await generateTransactionNumber(data.entryType);
+	const calc = calculateSale(
+		data.sackWeights,
+		data.taraPerSack,
+		isWeighingOnly ? 0 : data.pricePerKg,
+		isWeighingOnly ? 0 : data.kuliFeePerSack
+	);
 	if (calc.netWeight <= 0) throw new Error('Berat bersih tidak boleh nol atau negatif');
 
 	// Validate or resolve product
@@ -98,24 +104,25 @@ export async function createSale(input: CreateSaleInput, userId?: string) {
 			.from(products).where(eq(products.id, productId)).limit(1);
 		if (!product) throw new Error('Produk tidak ditemukan');
 
-		// If confirming directly, check stock
-		if (data.status === 'confirmed') {
+		// If confirming directly as a SALE, check stock availability (penjualan mengurangi stok, jadi stok harus cukup).
+		// Untuk entryType 'weighing' (Penimbangan karung masuk ke gudang), justru MENAMBAH stok, jadi tidak perlu cek stok harus cukup.
+		if (data.status === 'confirmed' && !isWeighingOnly) {
 			const currentStock = await getCurrentStock(productId);
 			if (currentStock < calc.netWeight) {
 				throw new Error(`Stok tidak mencukupi. Tersedia: ${currentStock} kg, dibutuhkan: ${calc.netWeight} kg`);
 			}
 		}
-	} else if (data.status === 'confirmed') {
-		// If there is no product at all in database but confirmed
-		throw new Error('Tidak ada produk aktif untuk mengkonfirmasi transaksi');
+	} else if (data.status === 'confirmed' && !isWeighingOnly) {
+		// If there is no product at all in database but confirmed sale
+		throw new Error('Tidak ada produk aktif untuk mengkonfirmasi transaksi penjualan');
 	}
 
 	const [sale] = await db.insert(sales).values({
 		sale_number: saleNumber,
-		buyer_name: data.buyerName,
-		buyer_phone: data.buyerPhone || null,
-		buyer_address: data.buyerAddress || null,
-		buyer_type: data.buyerType || null,
+		buyer_name: isWeighingOnly ? null : data.buyerName,
+		buyer_phone: isWeighingOnly ? null : (data.buyerPhone || null),
+		buyer_address: isWeighingOnly ? null : (data.buyerAddress || null),
+		buyer_type: isWeighingOnly ? null : (data.buyerType || null),
 		weigher_name: data.weigherName || null,
 		weigher_address: data.weigherAddress || null,
 		weigher_phone: data.weigherPhone || null,
@@ -123,10 +130,10 @@ export async function createSale(input: CreateSaleInput, userId?: string) {
 		tara_per_sack: String(calc.totalTara),
 		gross_weight: String(calc.grossWeight),
 		net_weight: String(calc.netWeight),
-		price_per_kg: String(data.pricePerKg),
-		kuli_fee_per_sack: String(data.kuliFeePerSack),
-		total_cost: String(calc.totalCost),
-		total_payment: String(calc.totalPayment),
+		price_per_kg: isWeighingOnly ? '0' : String(data.pricePerKg),
+		kuli_fee_per_sack: isWeighingOnly ? '0' : String(data.kuliFeePerSack),
+		total_cost: isWeighingOnly ? '0' : String(calc.totalCost),
+		total_payment: isWeighingOnly ? '0' : String(calc.totalPayment),
 		status: data.status,
 		sale_date: data.saleDate ? new Date(data.saleDate) : new Date(),
 		created_by: userId || null
@@ -391,17 +398,30 @@ export async function deleteDraftSale(id: string) {
 	const [existing] = await db.select().from(sales).where(eq(sales.id, id)).limit(1);
 	if (!existing) throw new Error('Transaksi tidak ditemukan');
 
-	// Jika berstatus confirmed, kembalikan stok terlebih dahulu
+	// Jika berstatus confirmed, sesuaikan kembali pergerakan stok
 	if (existing.status === 'confirmed' && existing.product_id) {
 		const netWeight = Number(existing.net_weight || 0);
 		if (netWeight > 0) {
-			await db.insert(stockMovements).values({
-				productId: existing.product_id,
-				quantityChange: String(netWeight),
-				movementType: 'MANUAL_IN',
-				note: `Pengembalian stok pembatalan/penghapusan penjualan ${existing.sale_number || ''}`,
-				referenceId: id
-			});
+			const isWeighing = existing.sale_number?.startsWith('TMB-') || Number(existing.total_payment || 0) === 0;
+			if (isWeighing) {
+				// Saat penimbangan masuk gudang dihapus, stok yang tadinya bertambah harus dikurangi kembali
+				await db.insert(stockMovements).values({
+					productId: existing.product_id,
+					quantityChange: String(-netWeight),
+					movementType: 'MANUAL_OUT',
+					note: `Pembatalan/penghapusan penimbangan tepung ${existing.sale_number || ''}`,
+					referenceId: id
+				});
+			} else {
+				// Saat nota penjualan dihapus, stok yang tadinya keluar dikembalikan lagi ke gudang
+				await db.insert(stockMovements).values({
+					productId: existing.product_id,
+					quantityChange: String(netWeight),
+					movementType: 'MANUAL_IN',
+					note: `Pengembalian stok pembatalan/penghapusan penjualan ${existing.sale_number || ''}`,
+					referenceId: id
+				});
+			}
 		}
 	}
 
@@ -414,6 +434,7 @@ export async function getSalesSummary() {
 	const now = new Date();
 	const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
+	// Hanya hitung omset dari transaksi yang memiliki total_payment > 0 (nota penjualan resmi, bukan penimbangan tepung masuk)
 	const [monthlyResult] = await db.select({
 		count: sql<number>`count(*)`,
 		totalPayment: sql<string>`COALESCE(SUM(total_payment::numeric), 0)`,
@@ -422,6 +443,7 @@ export async function getSalesSummary() {
 		.from(sales)
 		.where(and(
 			eq(sales.status, 'confirmed'),
+			sql`total_payment::numeric > 0`,
 			gte(sales.sale_date, startOfMonth)
 		));
 
