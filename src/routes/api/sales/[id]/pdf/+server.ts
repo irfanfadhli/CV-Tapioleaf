@@ -109,9 +109,15 @@ export const GET: RequestHandler = async (event) => {
 	printRow('Berat Kotor (Gross)', `${Number(sale.gross_weight || 0).toLocaleString('id-ID', { minimumFractionDigits: 2 })} kg`);
 	printRow('Tara Total', `-${Number(sale.tara_per_sack || 0).toLocaleString('id-ID', { minimumFractionDigits: 2 })} kg`);
 	printRow('Berat Bersih (Net)', `${Number(sale.net_weight || 0).toLocaleString('id-ID', { minimumFractionDigits: 2 })} kg`, true);
-	printRow(`Harga (@ Rp ${Number(sale.price_per_kg || 0).toLocaleString('id-ID')})`, `Rp ${Number(sale.total_cost || 0).toLocaleString('id-ID')}`);
-	printRow(`Biaya Kuli (${items.length} × Rp ${Number(sale.kuli_fee_per_sack || 0).toLocaleString('id-ID')})`, `-Rp ${(items.length * Number(sale.kuli_fee_per_sack || 0)).toLocaleString('id-ID')}`);
-	printRow('TOTAL BAYAR', `Rp ${Number(sale.total_payment || 0).toLocaleString('id-ID')}`, true, true);
+
+	const isSaleTransaction = Number(sale.total_payment || 0) > 0 || Number(sale.price_per_kg || 0) > 0;
+	if (isSaleTransaction) {
+		printRow(`Harga (@ Rp ${Number(sale.price_per_kg || 0).toLocaleString('id-ID')})`, `Rp ${Number(sale.total_cost || 0).toLocaleString('id-ID')}`);
+		printRow(`Biaya Kuli (${items.length} × Rp ${Number(sale.kuli_fee_per_sack || 0).toLocaleString('id-ID')})`, `-Rp ${(items.length * Number(sale.kuli_fee_per_sack || 0)).toLocaleString('id-ID')}`);
+		printRow('TOTAL BAYAR', `Rp ${Number(sale.total_payment || 0).toLocaleString('id-ID')}`, true, true);
+	} else {
+		printRow('Tipe Dokumen', 'Pencatatan Masuk Gudang', true);
+	}
 
 	doc.y = calcY + 160;
 

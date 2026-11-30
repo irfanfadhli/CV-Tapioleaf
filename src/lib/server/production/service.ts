@@ -4,7 +4,6 @@ import { products } from '../db/schema/product';
 import { productionEntries } from '../db/schema/production';
 import { createProductionSchema, productionQuerySchema } from './validation';
 import type { CreateProductionInput, ProductionQuery } from './validation';
-import { addMovement } from '../stock/service';
 
 export async function createProduction(input: CreateProductionInput, userId?: string) {
 	const data = createProductionSchema.parse(input);
@@ -33,14 +32,8 @@ export async function createProduction(input: CreateProductionInput, userId?: st
 		status: 'DRAFT'
 	}).returning();
 
-	const stockQty = tapiocaResult !== null ? tapiocaResult : data.quantityKg;
-	await addMovement({
-		productId: data.productId,
-		quantityChange: stockQty,
-		movementType: 'PURCHASE_IN',
-		movementDate: date.toISOString().slice(0, 10),
-		note: `Produksi: ${entry.id}`
-	}, userId);
+	// Catatan Alur 2: Produksi Harian hanya mencatat batch/estimasi olahan singkong & rendemen.
+	// Penambahan stok fisik gudang secara resmi dilakukan melalui modul Penimbangan Tepung.
 
 	return entry;
 }
@@ -86,34 +79,6 @@ export async function updateProduction(
 		.where(eq(productionEntries.id, id))
 		.returning();
 
-	// Jika produk berubah atau jumlah berubah, sesuaikan mutasi stok
-	if (input.productId && input.productId !== existing.productId) {
-		// Tarik kembali stok produk lama
-		await addMovement({
-			productId: existing.productId,
-			quantityChange: -oldQuantity,
-			movementType: 'ADJUSTMENT',
-			reason: `Koreksi ganti produk produksi: ${id}`,
-			note: `Koreksi ganti produk produksi: ${id}`
-		}, userId);
-		// Tambah stok ke produk baru
-		await addMovement({
-			productId: input.productId,
-			quantityChange: newQuantity,
-			movementType: 'ADJUSTMENT',
-			reason: `Koreksi ganti produk produksi: ${id}`,
-			note: `Koreksi ganti produk produksi: ${id}`
-		}, userId);
-	} else if (diff !== 0) {
-		await addMovement({
-			productId: existing.productId,
-			quantityChange: diff,
-			movementType: 'ADJUSTMENT',
-			reason: `Koreksi kuantitas produksi: ${id}`,
-			note: `Koreksi kuantitas produksi: ${id}`
-		}, userId);
-	}
-
 	return updated;
 }
 
@@ -137,18 +102,6 @@ export async function deleteProduction(id: string, userId?: string) {
 
 	// Soft delete entry produksi
 	await db.update(productionEntries).set({ deletedAt: new Date() }).where(eq(productionEntries.id, id));
-
-	// Kembalikan/kurangi stok tepung yang sebelumnya ditambahkan
-	const qtyToReverse = Number(existing.tapiocaFlourResult || existing.quantityKg || 0);
-	if (qtyToReverse > 0 && existing.productId) {
-		await addMovement({
-			productId: existing.productId,
-			quantityChange: -qtyToReverse,
-			movementType: 'ADJUSTMENT',
-			reason: `Penyesuaian stok karena penghapusan batch produksi: ${id}`,
-			note: `Batal/Hapus produksi: ${id}`
-		}, userId);
-	}
 }
 
 export async function listProductions(query: ProductionQuery) {

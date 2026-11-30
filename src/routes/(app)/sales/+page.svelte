@@ -35,10 +35,31 @@
 	let { data } = $props();
 
 	// --- Search & Filters ---
+	let activeTab = $state<'all' | 'weighing' | 'sale'>('all');
 	let searchQuery = $state($page.url.searchParams.get('search') || '');
 	let statusFilter = $state($page.url.searchParams.get('status') || 'all');
 	let searchRef: HTMLInputElement | undefined;
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const weighingItems = $derived(
+		data.items.filter((item: any) =>
+			(item.sale_number && item.sale_number.startsWith('TMB-')) ||
+			Number(item.total_payment || 0) === 0
+		)
+	);
+
+	const saleItemsList = $derived(
+		data.items.filter((item: any) =>
+			(item.sale_number && item.sale_number.startsWith('SALE-')) ||
+			Number(item.total_payment || 0) > 0
+		)
+	);
+
+	const displayedItems = $derived.by(() => {
+		if (activeTab === 'weighing') return weighingItems;
+		if (activeTab === 'sale') return saleItemsList;
+		return data.items;
+	});
 
 	afterNavigate(() => {
 		searchRef?.focus();
@@ -77,44 +98,44 @@
 	let kuliFeePerSack = $state(3500);
 	let submitting = $state(false);
 
-	function parseSackWeights(text: string): number[] {
-		const parts = text
-			.trim()
-			.split(/[\s\r\n\t]+/)
-			.filter(Boolean);
-		const result: number[] = [];
-		for (const part of parts) {
-			const clean = part.replace(/,/g, '.');
-			const num = Number(clean);
-			if (!isNaN(num) && num > 0) {
-				result.push(num);
+	let currentSackInput = $state('');
+	let sackInputRef: HTMLInputElement | undefined;
+
+	function addSackWeight(val: string | number) {
+		const clean = String(val).replace(/,/g, '.').trim();
+		const num = Number(clean);
+		if (!isNaN(num) && num > 0) {
+			sackWeights = [...sackWeights, num];
+			sackWeightsText = sackWeights.join(' ');
+		}
+	}
+
+	function handleSackInputKeydown(e: KeyboardEvent) {
+		// Jika menekan Enter, Spasi, atau Tab -> Ubah angka yang sedang diketik menjadi gelembung
+		if (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab') {
+			e.preventDefault();
+			const val = currentSackInput.trim();
+			if (val) {
+				// Bisa jadi ada multiple angka jika paste atau spasi
+				const parts = val.split(/[\s\r\n\t]+/).filter(Boolean);
+				for (const p of parts) {
+					addSackWeight(p);
+				}
+				currentSackInput = '';
 			}
+			return;
 		}
-		return result;
-	}
 
-	function hitungKarung() {
-		sackWeights = parseSackWeights(sackWeightsText);
-	}
-
-	function handleSackTextInput(e: Event) {
-		const target = e.target as HTMLTextAreaElement;
-		// Hanya izinkan angka (0-9), titik (.), koma (,), spasi, dan baris baru (\n)
-		const sanitized = target.value.replace(/[^0-9.,\s]/g, '');
-		if (target.value !== sanitized) {
-			target.value = sanitized;
+		// Jika input kosong dan user menekan Backspace, hapus gelembung terakhir
+		if (e.key === 'Backspace' && !currentSackInput && sackWeights.length > 0) {
+			removeSackAtIndex(sackWeights.length - 1);
+			return;
 		}
-		sackWeightsText = sanitized;
-		hitungKarung();
-	}
 
-	function handleSackTextKeydown(e: KeyboardEvent) {
-		// Izinkan tombol kontrol/navigasi: Backspace, Delete, Arrow, Tab, Enter, dll
+		// Izinkan tombol navigasi / kontrol
 		const allowedKeys = [
 			'Backspace',
 			'Delete',
-			'Tab',
-			'Enter',
 			'ArrowLeft',
 			'ArrowRight',
 			'ArrowUp',
@@ -125,15 +146,43 @@
 		if (allowedKeys.includes(e.key) || e.ctrlKey || e.metaKey) {
 			return;
 		}
-		// Hanya izinkan angka, spasi, titik, koma
-		if (!/^[0-9., ]$/.test(e.key)) {
+
+		// Hanya izinkan angka, koma, titik
+		if (!/^[0-9.,]$/.test(e.key)) {
 			e.preventDefault();
 		}
 	}
 
+	function handleSackPaste(e: ClipboardEvent) {
+		e.preventDefault();
+		const pasted = e.clipboardData?.getData('text') || '';
+		if (!pasted) return;
+		const parts = pasted.trim().split(/[\s\r\n\t]+/).filter(Boolean);
+		for (const p of parts) {
+			addSackWeight(p);
+		}
+		currentSackInput = '';
+	}
+
+	function handleSackInputChange(e: Event) {
+		const target = e.target as HTMLInputElement;
+		const sanitized = target.value.replace(/[^0-9.,]/g, '');
+		currentSackInput = sanitized;
+	}
+
 	function bersihkanSemua() {
+		currentSackInput = '';
 		sackWeightsText = '';
 		sackWeights = [];
+		sackInputRef?.focus();
+	}
+
+	function removeSackAtIndex(index: number) {
+		const updated = [...sackWeights];
+		updated.splice(index, 1);
+		sackWeights = updated;
+		sackWeightsText = updated.join(' ');
+		sackInputRef?.focus();
 	}
 
 	let activeFlow = $state<'weighing' | 'sale'>('weighing');
@@ -312,22 +361,34 @@
 		</div>
 	</div>
 
-	<!-- Summary Cards -->
-	<div class="flex flex-wrap gap-4">
-		<div class="min-w-[180px] sm:w-56 rounded-xl border bg-warning/10 p-3.5 shadow-sm">
-			<div class="flex items-center gap-1.5 text-xs font-medium text-warning">
-				<FileText size={14} /> Draft
-			</div>
-			<p class="mt-1 text-2xl font-bold text-warning">{data.summary.draftCount}</p>
-			<p class="text-[11px] text-warning/70">belum dikonfirmasi</p>
-		</div>
-		<div class="min-w-[180px] sm:w-56 rounded-xl border bg-muted/60 p-3.5 shadow-sm">
-			<div class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-				<Receipt size={14} /> Total Transaksi
-			</div>
-			<p class="mt-1 text-2xl font-bold">{data.pagination.total}</p>
-			<p class="text-[11px] text-muted-foreground">seluruh waktu</p>
-		</div>
+	<!-- Tab Pemisah: Timbangan Masuk Gudang vs Nota Penjualan -->
+	<div class="flex items-center gap-2 border-b border-border/80 pb-3">
+		<button
+			type="button"
+			onclick={() => (activeTab = 'all')}
+			class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-all {activeTab === 'all' ? 'bg-primary text-primary-foreground shadow-xs' : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'}"
+		>
+			<span>Semua Data</span>
+			<span class="rounded-full px-1.5 py-0.2 text-[11px] {activeTab === 'all' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-background text-muted-foreground'}">{data.items.length}</span>
+		</button>
+		<button
+			type="button"
+			onclick={() => (activeTab = 'weighing')}
+			class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-all {activeTab === 'weighing' ? 'bg-primary text-primary-foreground shadow-xs' : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'}"
+		>
+			<Scale size={15} />
+			<span>Timbangan Masuk Gudang</span>
+			<span class="rounded-full px-1.5 py-0.2 text-[11px] {activeTab === 'weighing' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-background text-muted-foreground'}">{weighingItems.length}</span>
+		</button>
+		<button
+			type="button"
+			onclick={() => (activeTab = 'sale')}
+			class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-all {activeTab === 'sale' ? 'bg-primary text-primary-foreground shadow-xs' : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'}"
+		>
+			<Receipt size={15} />
+			<span>Nota Penjualan</span>
+			<span class="rounded-full px-1.5 py-0.2 text-[11px] {activeTab === 'sale' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-background text-muted-foreground'}">{saleItemsList.length}</span>
+		</button>
 	</div>
 
 	<div class="flex flex-wrap gap-2 md:gap-4">
@@ -336,22 +397,12 @@
 			<input
 				type="text"
 				bind:this={searchRef}
-				placeholder="Cari nama penimbang atau nomor nota..."
+				placeholder="Cari nomor dokumen, penimbang, atau pembeli..."
 				class="w-full rounded-lg border bg-background py-2 pr-4 pl-10 text-sm outline-none focus:ring-2 focus:ring-ring"
 				bind:value={searchQuery}
 				oninput={handleSearch}
 			/>
 		</div>
-		<select
-			class="rounded-lg border bg-background px-3 py-2 text-sm"
-			bind:value={statusFilter}
-			onchange={handleStatusFilter}
-		>
-			<option value="all">Semua Status</option>
-			<option value="draft">Draft</option>
-			<option value="confirmed">Confirmed</option>
-			<option value="cancelled">Cancelled</option>
-		</select>
 	</div>
 
 	<!-- Table -->
@@ -360,13 +411,19 @@
 			<table class="w-full text-sm">
 				<thead class="bg-muted/50">
 					<tr>
-						<th class="px-4 py-3 text-left font-medium text-muted-foreground">No. Nota</th>
-						<th class="px-4 py-3 text-left font-medium text-muted-foreground">Penimbang</th>
-						<th class="px-4 py-3 text-left font-medium text-muted-foreground">Pembeli</th>
-						<th class="hidden px-4 py-3 text-right font-medium text-muted-foreground lg:table-cell"
+						<th class="px-4 py-3 text-left font-medium text-muted-foreground">
+							{activeTab === 'weighing' ? 'No. Timbangan' : activeTab === 'sale' ? 'No. Nota Penjualan' : 'No. Dokumen'}
+						</th>
+						<th class="px-4 py-3 text-left font-medium text-muted-foreground">Petugas Penimbang</th>
+						{#if activeTab !== 'weighing'}
+							<th class="px-4 py-3 text-left font-medium text-muted-foreground">Pembeli</th>
+						{/if}
+						<th class="px-4 py-3 text-right font-medium text-muted-foreground"
 							>Berat Bersih</th
 						>
-						<th class="px-4 py-3 text-right font-medium text-muted-foreground">Total Bayar</th>
+						{#if activeTab !== 'weighing'}
+							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Total Bayar</th>
+						{/if}
 						<th class="px-4 py-3 text-center font-medium text-muted-foreground">Status</th>
 						<th class="hidden px-4 py-3 text-center font-medium text-muted-foreground sm:table-cell"
 							>Tanggal</th
@@ -375,27 +432,49 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each data.items as item}
+					{#each displayedItems as item}
+						{@const isWeighing = (item.sale_number && item.sale_number.startsWith('TMB-')) || Number(item.total_payment || 0) === 0}
 						<tr class="border-t transition-colors hover:bg-muted/30">
-							<td class="px-4 py-3 font-mono text-xs">{item.sale_number || '-'}</td>
+							<td class="px-4 py-3 font-mono text-xs font-semibold">
+								<span class="inline-flex items-center gap-1.5">
+									{#if isWeighing}
+										<span class="inline-flex items-center rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">TIMBANGAN</span>
+									{:else}
+										<span class="inline-flex items-center rounded-md bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-400">PENJUALAN</span>
+									{/if}
+									<span>{item.sale_number || '-'}</span>
+								</span>
+							</td>
 							<td class="px-4 py-3">
 								<p class="font-medium">{item.weigher_name || '-'}</p>
 								{#if item.weigher_phone}
 									<p class="text-[11px] text-muted-foreground">{item.weigher_phone}</p>
 								{/if}
 							</td>
-							<td class="px-4 py-3">
-								<p class="font-medium text-foreground">{item.buyer_name && item.buyer_name !== item.weigher_name ? item.buyer_name : (item.buyer_phone ? 'Pembeli' : '-')}</p>
-								{#if item.buyer_phone}
-									<p class="text-[11px] text-muted-foreground">{item.buyer_phone}</p>
-								{/if}
-							</td>
-							<td class="hidden px-4 py-3 text-right lg:table-cell"
+							{#if activeTab !== 'weighing'}
+								<td class="px-4 py-3">
+									{#if item.buyer_name && item.buyer_name !== item.weigher_name}
+										<p class="font-medium text-foreground">{item.buyer_name}</p>
+										{#if item.buyer_phone}
+											<p class="text-[11px] text-muted-foreground">{item.buyer_phone}</p>
+										{/if}
+									{:else}
+										<span class="text-xs text-muted-foreground italic">-</span>
+									{/if}
+								</td>
+							{/if}
+							<td class="px-4 py-3 text-right font-bold text-foreground"
 								>{fmtWeight(item.net_weight || 0)}</td
 							>
-							<td class="px-4 py-3 text-right font-medium"
-								>{fmtCurrency(item.total_payment || 0)}</td
-							>
+							{#if activeTab !== 'weighing'}
+								<td class="px-4 py-3 text-right font-medium">
+									{#if Number(item.total_payment || 0) > 0}
+										<span class="font-bold text-primary">{fmtCurrency(item.total_payment || 0)}</span>
+									{:else}
+										<span class="text-muted-foreground italic font-normal text-xs">-</span>
+									{/if}
+								</td>
+							{/if}
 							<td class="px-4 py-3 text-center">
 								{#if item.status === 'draft'}
 									<span
@@ -466,8 +545,8 @@
 						</tr>
 					{:else}
 						<tr
-							><td colspan="8" class="px-4 py-8 text-center text-sm text-muted-foreground"
-								>Belum ada transaksi penjualan</td
+							><td colspan={activeTab === 'weighing' ? 6 : 8} class="px-4 py-8 text-center text-sm text-muted-foreground"
+								>{activeTab === 'weighing' ? 'Belum ada data timbangan karung masuk gudang' : activeTab === 'sale' ? 'Belum ada data nota penjualan' : 'Belum ada data transaksi'}</td
 							></tr
 						>
 					{/each}
@@ -539,6 +618,11 @@
 				method="post"
 				action={editingSaleId ? '?/update' : '?/create'}
 				use:enhance={() => {
+					// Jika masih ada teks angka yang belum di-enter, masukkan ke gelembung terlebih dahulu
+					if (currentSackInput.trim()) {
+						addSackWeight(currentSackInput.trim());
+						currentSackInput = '';
+					}
 					submitting = true;
 					return async ({ result, update }) => {
 						submitting = false;
@@ -713,7 +797,7 @@
 					{/if}
 
 					<!-- 1 · Berat Tiap Karung (kg) -->
-					<div class="space-y-3 rounded-xl border border-border/80 bg-muted/15 p-4">
+					<div class="space-y-3 rounded-2xl border border-border/80 bg-muted/20 p-4">
 						<div class="flex items-center justify-between">
 							<p class="flex items-center gap-2 text-sm font-bold text-foreground">
 								<span
@@ -724,39 +808,68 @@
 							</p>
 							{#if sackCount > 0}
 								<span
-									class="rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary"
+									class="inline-flex items-center gap-1.5 rounded-full bg-primary/15 px-3 py-0.5 text-xs font-semibold text-primary"
 								>
+									<span class="h-1.5 w-1.5 rounded-full bg-primary animate-pulse"></span>
 									{sackCount} karung terhitung
 								</span>
 							{/if}
 						</div>
 
-						<textarea
-							id="sackWeightsText"
-							rows={3}
-							placeholder="Masukkan berat karung per baris atau spasi (contoh: 100 100 100)"
-							bind:value={sackWeightsText}
-							oninput={handleSackTextInput}
-							onkeydown={handleSackTextKeydown}
-							inputmode="decimal"
-							class="w-full rounded-lg border border-input bg-background px-3.5 py-2.5 text-sm leading-relaxed font-medium text-foreground shadow-2xs transition outline-none placeholder:text-muted-foreground/60 focus:border-primary focus:ring-2 focus:ring-primary/20"
-						></textarea>
+						<!-- Container Gelembung Karung yang Teratur & Input -->
+						<div
+							class="rounded-xl border border-input bg-background p-3 shadow-2xs transition-all focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 space-y-2.5"
+						>
+							{#if sackWeights.length > 0}
+								<!-- Gelembung Karung Rapi tanpa truncate -->
+								<div class="flex flex-wrap gap-2 max-h-56 overflow-y-auto pr-1 py-1">
+									{#each sackWeights as w, idx}
+										<div
+											class="inline-flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-all hover:bg-primary/15 hover:border-primary/40 select-none"
+										>
+											<span class="text-xs font-bold text-primary">{w} <span class="text-[11px] font-normal text-muted-foreground">kg</span></span>
+											<button
+												type="button"
+												onclick={(e) => {
+													e.stopPropagation();
+													removeSackAtIndex(idx);
+												}}
+												class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors ml-0.5"
+												title="Hapus karung {w} kg"
+												aria-label="Hapus karung {w} kg"
+											>
+												<X size={12} />
+											</button>
+										</div>
+									{/each}
+								</div>
+							{/if}
 
-						<div class="flex items-center gap-2">
-							<Button
-								type="button"
-								size="sm"
-								onclick={hitungKarung}
-								class="gap-1.5 font-medium shadow-xs"
-							>
-								Hitung
-							</Button>
+							<!-- Baris Input di Bagian Bawah -->
+							<div class="pt-1.5 {sackWeights.length > 0 ? 'border-t border-border/50' : ''}">
+								<input
+									id="sackWeightsInput"
+									type="text"
+									bind:this={sackInputRef}
+									bind:value={currentSackInput}
+									oninput={handleSackInputChange}
+									onkeydown={handleSackInputKeydown}
+									onpaste={handleSackPaste}
+									inputmode="decimal"
+									placeholder={sackWeights.length === 0 ? "Ketik berat karung lalu tekan Enter atau Spasi (contoh: 100)" : "Ketik berat berikutnya lalu Enter / Spasi..."}
+									class="w-full bg-transparent text-xs sm:text-sm font-mono font-medium text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground/60 py-1"
+								/>
+							</div>
+						</div>
+
+						<div class="flex items-center justify-between gap-2 pt-0.5">
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
 								onclick={bersihkanSemua}
-								class="font-medium shadow-xs"
+								disabled={sackWeights.length === 0 && !currentSackInput}
+								class="font-medium shadow-xs text-muted-foreground hover:text-destructive"
 							>
 								Bersihkan Semua
 							</Button>
