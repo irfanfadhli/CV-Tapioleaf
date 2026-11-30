@@ -40,13 +40,17 @@ export const load: PageServerLoad = async (event) => {
 		.orderBy(asc(productCategories.name));
 
 	return {
-		items: items.map(i => ({
-			...i,
-			imageUrl: optimizeImageUrl(i.imageUrl),
-			currentStock: Number(i.currentStock),
-			label: i.label ?? null,
-			categoryName: i.categoryName ?? null
-		})),
+		items: items.map(i => {
+			const isFlour = (i.name || '').toLowerCase().includes('tepung') || (i.name || '').toLowerCase().includes('tapioka');
+			return {
+				...i,
+				unit: isFlour ? 'kg' : (i.unit?.toLowerCase() || 'kg'),
+				imageUrl: optimizeImageUrl(i.imageUrl),
+				currentStock: Number(i.currentStock),
+				label: i.label ?? null,
+				categoryName: i.categoryName ?? null
+			};
+		}),
 		categories,
 		user: event.locals.user ? { name: event.locals.user.name, email: event.locals.user.email, role: event.locals.user.role } : null
 	};
