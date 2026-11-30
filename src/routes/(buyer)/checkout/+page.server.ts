@@ -40,8 +40,13 @@ export const load: PageServerLoad = async (event) => {
 
 	const initialQty = Number(event.url.searchParams.get('qty')) || 1;
 
+	const isFlour = (product.name || '').toLowerCase().includes('tepung') || (product.name || '').toLowerCase().includes('tapioka');
+
 	return {
-		product,
+		product: {
+			...product,
+			unit: isFlour ? 'kg' : (product.unit || 'kg')
+		},
 		initialQty,
 		user: event.locals.user,
 		provinces: wilayahData.provinces
