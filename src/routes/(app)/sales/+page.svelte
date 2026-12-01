@@ -97,6 +97,15 @@
 	let pricePerKg = $state(6000);
 	let kuliFeePerSack = $state(3500);
 	let submitting = $state(false);
+	let submissionToken = $state('');
+	let confirming = $state(false);
+	let lockedConfirmedIds = $state<Set<string>>(new Set());
+
+	function newSubmissionToken(): string {
+		return typeof crypto !== 'undefined' && crypto.randomUUID
+			? crypto.randomUUID()
+			: `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	}
 
 	let currentSackInput = $state('');
 	let sackInputRef: HTMLInputElement | undefined;
@@ -190,6 +199,8 @@
 	function openWeighingModal() {
 		activeFlow = 'weighing';
 		editingSaleId = null;
+		submitting = false;
+		submissionToken = newSubmissionToken();
 		weigherName = '';
 		weigherAddress = '';
 		weigherPhone = '';
@@ -209,6 +220,8 @@
 	function openSaleModal() {
 		activeFlow = 'sale';
 		editingSaleId = null;
+		submitting = false;
+		submissionToken = newSubmissionToken();
 		weigherName = '';
 		weigherAddress = '';
 		weigherPhone = '';
@@ -526,6 +539,7 @@
 										<Button
 											variant="ghost"
 											size="sm"
+											disabled={confirming || lockedConfirmedIds.has(item.id)}
 											onclick={() => openConfirmDialog(item)}
 											class="text-primary hover:text-primary"
 											aria-label="Konfirmasi"
@@ -617,7 +631,11 @@
 			<form
 				method="post"
 				action={editingSaleId ? '?/update' : '?/create'}
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					if (submitting) {
+						cancel();
+						return;
+					}
 					// Jika masih ada teks angka yang belum di-enter, masukkan ke gelembung terlebih dahulu
 					if (currentSackInput.trim()) {
 						addSackWeight(currentSackInput.trim());
@@ -625,8 +643,6 @@
 					}
 					submitting = true;
 					return async ({ result, update }) => {
-						submitting = false;
-						update();
 						if (result.type === 'success') {
 							toast.success(
 								editingSaleId
@@ -635,15 +651,23 @@
 							);
 							showCreateModal = false;
 							editingSaleId = null;
-						} else if (result.type === 'failure') {
-							const msg = (result.data as Record<string, unknown>)?.message as string | undefined;
-							if (msg) toast.error(msg);
+							submissionToken = '';
+							submitting = false;
+							await update();
+						} else {
+							submitting = false;
+							await update();
+							if (result.type === 'failure') {
+								const msg = (result.data as Record<string, unknown>)?.message as string | undefined;
+								if (msg) toast.error(msg);
+							}
 						}
 					};
 				}}
 				class="flex min-h-0 flex-1 flex-col"
 			>
 				<input type="hidden" name="entryType" value={activeFlow} />
+				<input type="hidden" name="submissionToken" value={submissionToken} />
 				{#if editingSaleId}
 					<input type="hidden" name="saleId" value={editingSaleId} />
 				{/if}
@@ -1019,7 +1043,7 @@
 <Dialog
 	open={confirmTargetId !== null}
 	onOpenChange={(o) => {
-		if (!o) confirmTargetId = null;
+		if (!o && !confirming) confirmTargetId = null;
 	}}
 >
 	<DialogContent class="sm:max-w-sm">
@@ -1035,26 +1059,43 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter class="gap-2">
-			<Button variant="outline" onclick={() => (confirmTargetId = null)}>Batal</Button>
+			<Button type="button" variant="outline" disabled={confirming} onclick={() => (confirmTargetId = null)}>Batal</Button>
 			<form
 				method="post"
 				action="?/confirm"
-				use:enhance={() => {
+				use:enhance={({ cancel }) => {
+					const targetId = confirmTargetId;
+					if (confirming || !targetId || lockedConfirmedIds.has(targetId)) {
+						cancel();
+						return;
+					}
+					confirming = true;
 					return async ({ result, update }) => {
-						update();
+						confirming = false;
 						if (result.type === 'success') {
+							lockedConfirmedIds = new Set([...lockedConfirmedIds, targetId]);
 							confirmTargetId = null;
 							toast.success('Transaksi berhasil dikonfirmasi');
+							await update();
 							await invalidateAll();
-						} else if (result.type === 'failure') {
-							const msg = (result.data as any)?.message;
-							if (msg) toast.error(msg);
+						} else {
+							await update();
+							if (result.type === 'failure') {
+								const msg = (result.data as any)?.message;
+								if (msg) toast.error(msg);
+							}
 						}
 					};
 				}}
 			>
 				<input type="hidden" name="saleId" value={confirmTargetId ?? ''} />
-				<Button type="submit"><Check size={14} class="mr-1" /> Konfirmasi</Button>
+				<Button type="submit" disabled={confirming || (confirmTargetId !== null && lockedConfirmedIds.has(confirmTargetId))}>
+					{#if confirming}
+						<Loader2 size={14} class="mr-1 animate-spin" /> Memproses...
+					{:else}
+						<Check size={14} class="mr-1" /> Konfirmasi
+					{/if}
+				</Button>
 			</form>
 		</DialogFooter>
 	</DialogContent>

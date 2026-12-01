@@ -10,6 +10,15 @@ import { getCassavaTargetKg } from '../production/service';
 
 type Period = 'today' | 'week' | 'month';
 
+function confirmedOfflineSaleWhere(...extra: any[]) {
+	return and(
+		eq(sales.status, 'confirmed'),
+		sql`COALESCE(${sales.sale_number}, '') NOT LIKE 'TMB-%'`,
+		sql`(${sales.buyer_name} IS NOT NULL OR COALESCE(${sales.total_payment}::numeric, 0) > 0)`,
+		...extra
+	);
+}
+
 function getPeriodRange(period: Period): { start: Date; end: Date; prevStart: Date; prevEnd: Date } {
 	const now = new Date();
 	const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
@@ -155,7 +164,7 @@ async function getSalesSummary(start: Date, end: Date) {
 		total: sql<string>`COALESCE(SUM(total_payment::numeric), 0)`,
 		count: sql<number>`COUNT(*)`,
 	}).from(sales)
-		.where(and(eq(sales.status, 'confirmed'), gte(sales.sale_date, start), lte(sales.sale_date, end)))
+		.where(confirmedOfflineSaleWhere(gte(sales.sale_date, start), lte(sales.sale_date, end)))
 		.limit(1);
 
 	return {
@@ -228,7 +237,7 @@ async function getSalesTrend() {
 		count: sql<number>`COUNT(*)`,
 	})
 		.from(sales)
-		.where(and(eq(sales.status, 'confirmed'), gte(sales.sale_date, sql`NOW() - INTERVAL '7 days'`)))
+		.where(confirmedOfflineSaleWhere(gte(sales.sale_date, sql`NOW() - INTERVAL '7 days'`)))
 		.groupBy(sql`DATE(${sales.sale_date})`)
 		.orderBy(sql`DATE(${sales.sale_date})`);
 
@@ -427,7 +436,7 @@ async function getDashboardDetails(start: Date, end: Date) {
 		status: sales.status,
 	})
 		.from(sales)
-		.where(and(eq(sales.status, 'confirmed'), gte(sales.sale_date, start), lte(sales.sale_date, end)))
+		.where(confirmedOfflineSaleWhere(gte(sales.sale_date, start), lte(sales.sale_date, end)))
 		.orderBy(desc(sales.sale_date))
 		.limit(100);
 

@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
+	import { enhance } from '$app/forms';
+	import { toast } from 'svelte-sonner';
 	import { Button } from '$lib/components/ui/button';
-	import { Download, FileText, RefreshCw, Scale, ShoppingBag, Factory, TriangleAlert, Pencil } from '@lucide/svelte';
+	import { Download, FileText, RefreshCw, Scale, ShoppingBag, Factory, TriangleAlert, Pencil, Trash2 } from '@lucide/svelte';
 	import { reportStatusLabel, reportTypeLabel } from '$lib/utils';
 	import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '$lib/components/ui/dialog';
 
@@ -11,6 +13,24 @@
 	const query = $derived(data.query);
 	const role = $derived(data.role as string);
 	let pdfLoading = $state(false);
+	let deleteMovementTargetId = $state<string | null>(null);
+	let deletingMovement = $state(false);
+	let selectedStockProductId = $state<string>('all');
+
+	function movementTypeLabel(type: string, qty: number): string {
+		if (type === 'MANUAL_IN') return 'Stok Masuk';
+		if (type === 'PURCHASE_IN') return 'Pembelian';
+		if (type === 'SALE_OUT') return 'Penjualan';
+		if (type === 'MANUAL_OUT') return 'Stok Keluar';
+		if (type === 'ADJUSTMENT') return qty >= 0 ? 'Penyesuaian (+)' : 'Penyesuaian (-)';
+		return type;
+	}
+
+	const filteredStockMovements = $derived.by(() => {
+		const list = (data.data?.movements || []) as Array<any>;
+		if (selectedStockProductId === 'all') return list;
+		return list.filter((m) => m.productId === selectedStockProductId);
+	});
 
 	// Custom date modal state
 	let showCustomModal = $state(false);
@@ -336,22 +356,29 @@
 							<tr class="border-t {r.excluded ? 'opacity-50' : ''}">
 								<td class="px-4 py-2.5">{fmtDate(r.date)}</td>
 								<td class="px-4 py-2.5 font-medium">{r.buyerName}</td>
-								<td class="px-4 py-2.5">{r.type === 'sale' ? 'Penjualan Timbangan' : 'Pesanan Katalog'}</td>
+								<td class="px-4 py-2.5">
+									<p>{reportTypeLabel(r.type)}</p>
+									{#if r.type === 'sale' && (r.saleNumber || r.netWeight)}
+										<p class="text-[11px] text-muted-foreground">
+											{r.saleNumber ?? ''}{r.saleNumber && r.netWeight ? ' · ' : ''}{r.netWeight ? `${fmtNumber(r.netWeight)} kg` : ''}
+										</p>
+									{/if}
+								</td>
 								<td class="px-4 py-2.5 text-right">{fmtCurrency(r.total)}</td>
 								<td class="px-4 py-2.5 text-center">
 									{#if r.isDraft}
 										<span class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Draft</span>
 									{:else if r.excluded}
 										<span class="inline-flex items-center rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">
-											{r.type === 'sale' && r.status === 'cancelled' ? 'Dibatalkan' : r.status}
+											{reportStatusLabel(r.status)}
 										</span>
 									{:else if r.status === 'APPROVED' || r.status === 'PENDING'}
 										<span class="inline-flex items-center rounded-full bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
-											{r.status === 'APPROVED' ? 'Disetujui' : 'Menunggu'}
+											{reportStatusLabel(r.status)}
 										</span>
 									{:else}
 										<span class="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-											{r.status === 'PAID' || r.status === 'PROCESSING' || r.status === 'SHIPPED' || r.status === 'COMPLETED' ? 'Lunas' : r.status === 'confirmed' ? 'Terkonfirmasi' : r.status}
+											{r.status === 'PAID' || r.status === 'PROCESSING' || r.status === 'SHIPPED' || r.status === 'COMPLETED' ? 'Lunas' : reportStatusLabel(r.status)}
 										</span>
 									{/if}
 								</td>
@@ -394,46 +421,42 @@
 					<thead class="bg-muted/50">
 						<tr>
 							<th class="px-4 py-3 text-left font-medium text-muted-foreground">Produk</th>
-							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Saldo Awal</th>
-							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Masuk</th>
-							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Keluar</th>
-							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Saldo Akhir</th>
-							<th class="px-4 py-3 text-center font-medium text-muted-foreground">Indikator</th>
+							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Stok Sekarang</th>
+							<th class="px-4 py-3 text-right font-medium text-muted-foreground">Jumlah Karung</th>
+							<th class="px-4 py-3 text-center font-medium text-muted-foreground">Status</th>
 						</tr>
 					</thead>
 					<tbody>
 						{#each data.data.rows as r}
+							{@const isSafe = Number(r.closing) > Number(r.minimumStock)}
 							<tr class="border-t">
 								<td class="px-4 py-2.5">
 									<p class="font-medium">{r.name}</p>
-									<p class="text-xs text-muted-foreground">{r.code} / {r.unit}</p>
+									<p class="text-xs text-muted-foreground">{r.code}</p>
 								</td>
-								<td class="px-4 py-2.5 text-right">{fmtNumber(r.opening)}</td>
-								<td class="px-4 py-2.5 text-right text-primary">{fmtNumber(r.inQty)}</td>
-								<td class="px-4 py-2.5 text-right text-destructive">{fmtNumber(r.outQty)}</td>
-								<td class="px-4 py-2.5 text-right font-bold">{fmtNumber(r.closing)}</td>
+								<td class="px-4 py-2.5 text-right font-bold">{fmtNumber(r.closing)} kg</td>
+								<td class="px-4 py-2.5 text-right">{fmtNumber(r.realSackCount)} karung</td>
 								<td class="px-4 py-2.5 text-center">
-									{#if r.isLow}
-										<span class="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">
-											<TriangleAlert size={12} /> Di Bawah Minimum
-										</span>
+									{#if isSafe}
+										<span class="inline-flex rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">Aman</span>
 									{:else}
-										<span class="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">Normal</span>
+										<span class="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-0.5 text-xs font-medium text-destructive">
+											<TriangleAlert size={12} /> Di bawah minimum
+										</span>
 									{/if}
+									<p class="mt-0.5 text-[11px] text-muted-foreground">Min: {fmtNumber(r.minimumStock)} kg</p>
 								</td>
 							</tr>
 						{:else}
 							<tr>
-								<td colspan="6" class="px-4 py-8 text-center text-sm text-muted-foreground">Tidak ada data untuk periode ini</td>
+								<td colspan="4" class="px-4 py-8 text-center text-sm text-muted-foreground">Tidak ada data untuk periode ini</td>
 							</tr>
 						{/each}
 						{#if (data.data.rows || []).length > 0}
 							<tr class="border-t bg-muted/30 font-semibold">
 								<td class="px-4 py-2.5">Total</td>
-								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.opening)}</td>
-								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.inQty)}</td>
-								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.outQty)}</td>
-								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.closing)}</td>
+								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.closing)} kg</td>
+								<td class="px-4 py-2.5 text-right">{fmtNumber(data.data.totalRow.totalSacks ?? 0)} karung</td>
 								<td></td>
 							</tr>
 						{/if}
@@ -452,6 +475,86 @@
 					<button onclick={() => goPage(data.data.pagination.totalPages)} disabled={data.data.pagination.page === data.data.pagination.totalPages} class="rounded border px-2 py-1 text-xs disabled:opacity-50">»»</button>
 				</div>
 			{/if}
+
+			<!-- Tabel Pencatatan Stok (Mutasi Masuk/Keluar) -->
+			<div class="mt-6 space-y-3">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<h2 class="text-base font-semibold">Pencatatan Stok</h2>
+						<p class="text-xs text-muted-foreground">Daftar catatan masuk dan keluar yang membentuk ringkasan stok di atas</p>
+					</div>
+					{#if (data.data.rows || []).length > 1}
+						<select
+							bind:value={selectedStockProductId}
+							class="rounded-lg border bg-background px-3 py-1.5 text-xs font-medium"
+							aria-label="Filter produk pencatatan stok"
+						>
+							<option value="all">Semua Produk</option>
+							{#each data.data.rows as p}
+								<option value={p.productId}>{p.name}</option>
+							{/each}
+						</select>
+					{/if}
+				</div>
+
+				<div class="overflow-x-auto rounded-lg border">
+					<table class="w-full text-sm">
+						<thead class="bg-muted/50">
+							<tr>
+								<th class="px-4 py-3 text-left font-medium text-muted-foreground">Tanggal</th>
+								<th class="px-4 py-3 text-left font-medium text-muted-foreground">Jenis</th>
+								<th class="px-4 py-3 text-right font-medium text-muted-foreground">Jumlah (kg)</th>
+								<th class="px-4 py-3 text-left font-medium text-muted-foreground">Keterangan</th>
+								<th class="px-4 py-3 text-center font-medium text-muted-foreground">Aksi</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each filteredStockMovements as m (m.id)}
+								<tr class="border-t">
+									<td class="whitespace-nowrap px-4 py-2.5">{fmtDate(m.movementDate)}</td>
+									<td class="px-4 py-2.5">
+										<span
+											class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium {m.quantityChange >= 0
+												? 'bg-primary/10 text-primary'
+												: 'bg-destructive/10 text-destructive'}"
+										>
+											{movementTypeLabel(m.movementType, m.quantityChange)}
+										</span>
+										{#if (data.data.rows || []).length > 1}
+											<p class="mt-0.5 text-[11px] text-muted-foreground">{m.productName}</p>
+										{/if}
+									</td>
+									<td
+										class="whitespace-nowrap px-4 py-2.5 text-right font-medium {m.quantityChange >= 0
+											? 'text-primary'
+											: 'text-destructive'}"
+									>
+										{m.quantityChange >= 0 ? '+' : ''}{fmtNumber(m.quantityChange)} kg
+									</td>
+									<td class="px-4 py-2.5 text-muted-foreground">{m.note || m.reason || '-'}</td>
+									<td class="px-4 py-2.5 text-center">
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => (deleteMovementTargetId = m.id)}
+											class="text-destructive hover:text-destructive"
+											aria-label="Hapus catatan stok"
+											title="Hapus catatan"
+										>
+											<Trash2 size={14} />
+										</Button>
+									</td>
+								</tr>
+							{:else}
+								<tr>
+									<td colspan="5" class="px-4 py-8 text-center text-sm text-muted-foreground">Belum ada pencatatan stok pada periode ini</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</div>
 		{/if}
 
 	{:else if activeTab === 'production'}
@@ -556,6 +659,54 @@
 		<DialogFooter class="gap-2 sm:gap-2">
 			<Button type="button" variant="outline" onclick={closeCustomModal}>Batal</Button>
 			<Button type="button" onclick={applyCustom}>Terapkan</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
+<!-- Modal: Konfirmasi Hapus Catatan Stok -->
+<Dialog
+	open={deleteMovementTargetId !== null}
+	onOpenChange={(open) => {
+		if (!open && !deletingMovement) deleteMovementTargetId = null;
+	}}
+>
+	<DialogContent class="sm:max-w-sm">
+		<DialogHeader>
+			<DialogTitle>Yakin ingin menghapus?</DialogTitle>
+			<DialogDescription>Catatan stok ini akan dihapus dan angka laporan akan dihitung ulang.</DialogDescription>
+		</DialogHeader>
+		<DialogFooter class="gap-2">
+			<Button type="button" variant="outline" disabled={deletingMovement} onclick={() => (deleteMovementTargetId = null)}>
+				Batal
+			</Button>
+			<form
+				method="post"
+				action="?/deleteMovement"
+				use:enhance={({ cancel }) => {
+					if (deletingMovement) {
+						cancel();
+						return;
+					}
+					deletingMovement = true;
+					return async ({ result, update }) => {
+						deletingMovement = false;
+						if (result.type === 'success') {
+							deleteMovementTargetId = null;
+							toast.success('Catatan stok berhasil dihapus');
+							await update();
+							await invalidateAll();
+						} else if (result.type === 'failure') {
+							const msg = (result.data as Record<string, unknown>)?.message as string | undefined;
+							toast.error(msg || 'Gagal menghapus catatan stok');
+						}
+					};
+				}}
+			>
+				<input type="hidden" name="movementId" value={deleteMovementTargetId ?? ''} />
+				<Button type="submit" variant="destructive" disabled={deletingMovement}>
+					{deletingMovement ? 'Menghapus...' : 'Hapus'}
+				</Button>
+			</form>
 		</DialogFooter>
 	</DialogContent>
 </Dialog>
