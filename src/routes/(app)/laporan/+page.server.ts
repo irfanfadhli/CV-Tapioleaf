@@ -1,7 +1,8 @@
-import { error, redirect } from '@sveltejs/kit';
-import type { PageServerLoad } from './$types';
+import { error, fail, redirect } from '@sveltejs/kit';
+import type { PageServerLoad, Actions } from './$types';
 import { reportQuerySchema, validateCustomRange } from '$lib/server/reports/validation';
 import * as reportsService from '$lib/server/reports/service';
+import * as stockService from '$lib/server/stock/service';
 
 const JKT_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -74,4 +75,27 @@ export const load: PageServerLoad = async (event) => {
 		role,
 		userId: user.id
 	};
+};
+
+export const actions: Actions = {
+	deleteMovement: async (event) => {
+		const user = event.locals.user;
+		if (!user) return fail(401, { message: 'Silakan login terlebih dahulu' });
+		const role = user.role as string;
+		if (!['owner', 'petugas_gudang'].includes(role)) {
+			return fail(403, { message: 'Anda tidak memiliki izin untuk menghapus catatan stok' });
+		}
+
+		const formData = await event.request.formData();
+		const movementId = formData.get('movementId')?.toString() ?? '';
+		if (!movementId) return fail(400, { message: 'ID catatan stok tidak valid' });
+
+		try {
+			await stockService.deleteMovement(movementId);
+		} catch (e) {
+			return fail(400, { message: e instanceof Error ? e.message : 'Gagal menghapus catatan stok' });
+		}
+
+		return { success: true, message: 'Catatan stok berhasil dihapus' };
+	}
 };

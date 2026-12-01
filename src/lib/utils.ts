@@ -40,5 +40,5 @@ export function reportStatusLabel(status: string): string {
 
 /** Pusat mapping tipe transaksi → label Indonesia. */
 export function reportTypeLabel(type: 'sale' | 'order'): string {
-	return type === 'sale' ? 'Penjualan Timbangan' : 'Pesanan Katalog';
+	return type === 'sale' ? 'Nota Penjualan' : 'Pesanan Katalog';
 }

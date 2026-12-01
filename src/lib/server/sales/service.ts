@@ -117,118 +117,164 @@ export async function createSale(input: CreateSaleInput, userId?: string) {
 		throw new Error('Tidak ada produk aktif untuk mengkonfirmasi transaksi penjualan');
 	}
 
-	const [sale] = await db.insert(sales).values({
-		sale_number: saleNumber,
-		buyer_name: isWeighingOnly ? null : data.buyerName,
-		buyer_phone: isWeighingOnly ? null : (data.buyerPhone || null),
-		buyer_address: isWeighingOnly ? null : (data.buyerAddress || null),
-		buyer_type: isWeighingOnly ? null : (data.buyerType || null),
-		weigher_name: data.weigherName || null,
-		weigher_address: data.weigherAddress || null,
-		weigher_phone: data.weigherPhone || null,
-		product_id: productId || null,
-		tara_per_sack: String(calc.totalTara),
-		gross_weight: String(calc.grossWeight),
-		net_weight: String(calc.netWeight),
-		price_per_kg: isWeighingOnly ? '0' : String(data.pricePerKg),
-		kuli_fee_per_sack: isWeighingOnly ? '0' : String(data.kuliFeePerSack),
-		total_cost: isWeighingOnly ? '0' : String(calc.totalCost),
-		total_payment: isWeighingOnly ? '0' : String(calc.totalPayment),
-		status: data.status,
-		sale_date: data.saleDate ? new Date(data.saleDate) : new Date(),
-		created_by: userId || null
-	}).returning();
+	return await db.transaction(async (tx) => {
+		const [sale] = await tx.insert(sales).values({
+			sale_number: saleNumber,
+			buyer_name: isWeighingOnly ? null : data.buyerName,
+			buyer_phone: isWeighingOnly ? null : (data.buyerPhone || null),
+			buyer_address: isWeighingOnly ? null : (data.buyerAddress || null),
+			buyer_type: isWeighingOnly ? null : (data.buyerType || null),
+			weigher_name: data.weigherName || null,
+			weigher_address: data.weigherAddress || null,
+			weigher_phone: data.weigherPhone || null,
+			product_id: productId || null,
+			tara_per_sack: String(calc.totalTara),
+			gross_weight: String(calc.grossWeight),
+			net_weight: String(calc.netWeight),
+			price_per_kg: isWeighingOnly ? '0' : String(data.pricePerKg),
+			kuli_fee_per_sack: isWeighingOnly ? '0' : String(data.kuliFeePerSack),
+			total_cost: isWeighingOnly ? '0' : String(calc.totalCost),
+			total_payment: isWeighingOnly ? '0' : String(calc.totalPayment),
+			status: data.status,
+			sale_date: data.saleDate ? new Date(data.saleDate) : new Date(),
+			created_by: userId || null
+		}).returning();
 
-	// Insert sale items (per sack weight)
-	for (let i = 0; i < data.sackWeights.length; i++) {
-		await db.insert(saleItems).values({
-			sale_id: sale.id,
-			sack_index: i + 1,
-			sack_weight: String(data.sackWeights[i])
-		});
-	}
-
-	// If confirmed directly as SALE, deduct stock. If WEIGHING_IN, add stock into warehouse.
-	if (data.status === 'confirmed' && productId) {
-		if (data.entryType === 'weighing') {
-			await db.insert(stockMovements).values({
-				productId: productId,
-				quantityChange: String(calc.netWeight),
-				movementType: 'MANUAL_IN',
-				note: `Hasil Penimbangan Tepung ${saleNumber} (Penimbang: ${data.weigherName || 'Petugas'})`,
-				referenceId: sale.id,
-				createdByUserId: userId || null
-			});
-		} else {
-			await db.insert(stockMovements).values({
-				productId: productId,
-				quantityChange: String(-calc.netWeight),
-				movementType: 'SALE_OUT',
-				note: `Penjualan ${saleNumber} kepada ${data.buyerName}`,
-				referenceId: sale.id,
-				createdByUserId: userId || null
+		// Insert sale items (per sack weight)
+		for (let i = 0; i < data.sackWeights.length; i++) {
+			await tx.insert(saleItems).values({
+				sale_id: sale.id,
+				sack_index: i + 1,
+				sack_weight: String(data.sackWeights[i])
 			});
 		}
-	}
 
-	return sale;
+		// Pastikan hanya ada satu catatan stok per transaksi penimbangan/penjualan
+		if (data.status === 'confirmed' && productId) {
+			const [existingMovement] = await tx
+				.select({ id: stockMovements.id })
+				.from(stockMovements)
+				.where(eq(stockMovements.referenceId, sale.id))
+				.limit(1);
+
+			if (!existingMovement) {
+				if (data.entryType === 'weighing') {
+					await tx.insert(stockMovements).values({
+						productId: productId,
+						quantityChange: String(calc.netWeight),
+						movementType: 'MANUAL_IN',
+						note: `Hasil Penimbangan Tepung ${saleNumber} (Penimbang: ${data.weigherName || 'Petugas'})`,
+						referenceId: sale.id,
+						createdByUserId: userId || null
+					});
+				} else {
+					await tx.insert(stockMovements).values({
+						productId: productId,
+						quantityChange: String(-calc.netWeight),
+						movementType: 'SALE_OUT',
+						note: `Penjualan ${saleNumber} kepada ${data.buyerName}`,
+						referenceId: sale.id,
+						createdByUserId: userId || null
+					});
+				}
+			}
+		}
+
+		return sale;
+	});
 }
 
 export async function confirmSale(saleId: string, userId?: string) {
-	const [sale] = await db.select().from(sales).where(eq(sales.id, saleId)).limit(1);
-	if (!sale) throw new Error('Transaksi tidak ditemukan');
-	if (sale.status !== 'draft') throw new Error('Hanya transaksi draft yang dapat dikonfirmasi');
+	return await db.transaction(async (tx) => {
+		// Klaim transisi status draft -> confirmed secara atomik untuk mencegah konfirmasi ganda
+		const [sale] = await tx
+			.update(sales)
+			.set({
+				status: 'confirmed',
+				updated_at: new Date()
+			})
+			.where(and(eq(sales.id, saleId), eq(sales.status, 'draft')))
+			.returning();
 
-	// Check stock availability
-	let productId = sale.product_id;
-	if (!productId) {
-		// Cari produk aktif tanpa deletedAt, atau produk apa pun yang belum terhapus
-		let [defaultProd] = await db
-			.select({ id: products.id })
-			.from(products)
-			.where(and(eq(products.isActive, true), isNull(products.deletedAt)))
+		if (!sale) {
+			const [existing] = await tx
+				.select({ id: sales.id, status: sales.status })
+				.from(sales)
+				.where(eq(sales.id, saleId))
+				.limit(1);
+			if (!existing) throw new Error('Transaksi tidak ditemukan');
+			throw new Error('Transaksi sudah dikonfirmasi sebelumnya');
+		}
+
+		// Cegah catatan stok ganda untuk transaksi yang sama
+		const [existingMovement] = await tx
+			.select({ id: stockMovements.id })
+			.from(stockMovements)
+			.where(eq(stockMovements.referenceId, saleId))
 			.limit(1);
+		if (existingMovement) {
+			return { success: true, message: 'Transaksi sudah dikonfirmasi sebelumnya' };
+		}
 
-		if (!defaultProd) {
-			[defaultProd] = await db
+		let productId = sale.product_id;
+		if (!productId) {
+			let [defaultProd] = await tx
 				.select({ id: products.id })
 				.from(products)
-				.where(isNull(products.deletedAt))
+				.where(and(eq(products.isActive, true), isNull(products.deletedAt)))
 				.limit(1);
+
+			if (!defaultProd) {
+				[defaultProd] = await tx
+					.select({ id: products.id })
+					.from(products)
+					.where(isNull(products.deletedAt))
+					.limit(1);
+			}
+
+			if (defaultProd) {
+				productId = defaultProd.id;
+				await tx.update(sales).set({ product_id: productId }).where(eq(sales.id, saleId));
+			}
 		}
 
-		if (defaultProd) {
-			productId = defaultProd.id;
-			await db.update(sales).set({ product_id: productId }).where(eq(sales.id, saleId));
+		const netWeight = Number(sale.net_weight);
+		if (netWeight <= 0) throw new Error('Berat bersih tidak boleh nol atau negatif');
+
+		if (productId) {
+			const isWeighing = sale.sale_number?.startsWith('TMB-') || Number(sale.total_payment || 0) === 0;
+			if (isWeighing) {
+				await tx.insert(stockMovements).values({
+					productId: productId,
+					quantityChange: String(netWeight),
+					movementType: 'MANUAL_IN',
+					note: `Hasil Penimbangan Tepung ${sale.sale_number} (Penimbang: ${sale.weigher_name || 'Petugas'})`,
+					referenceId: saleId,
+					createdByUserId: userId || null
+				});
+			} else {
+				const stockRows = await tx
+					.select({ total: sql<string>`coalesce(sum(quantity_change), 0)` })
+					.from(stockMovements)
+					.where(eq(stockMovements.productId, productId));
+				const currentStock = Number(stockRows[0]?.total || 0);
+				if (currentStock < netWeight) {
+					throw new Error(`Stok tidak mencukupi. Tersedia: ${currentStock} kg, dibutuhkan: ${netWeight} kg`);
+				}
+
+				await tx.insert(stockMovements).values({
+					productId: productId,
+					quantityChange: String(-netWeight),
+					movementType: 'SALE_OUT',
+					note: `Penjualan ${sale.sale_number} kepada ${sale.buyer_name || sale.weigher_name || 'Pembeli'}`,
+					referenceId: saleId,
+					createdByUserId: userId || null
+				});
+			}
 		}
-	}
 
-	const netWeight = Number(sale.net_weight);
-	if (netWeight <= 0) throw new Error('Berat bersih tidak boleh nol atau negatif');
-
-	if (productId) {
-		const currentStock = await getCurrentStock(productId);
-		if (currentStock < netWeight) {
-			throw new Error(`Stok tidak mencukupi. Tersedia: ${currentStock} kg, dibutuhkan: ${netWeight} kg`);
-		}
-
-		await db.insert(stockMovements).values({
-			productId: productId,
-			quantityChange: String(-netWeight),
-			movementType: 'SALE_OUT',
-			note: `Penjualan ${sale.sale_number} kepada ${sale.weigher_name || sale.buyer_name || 'Penimbang'}`,
-			referenceId: saleId,
-			createdByUserId: userId || null
-		});
-	}
-
-	// Update status sale
-	await db.update(sales).set({
-		status: 'confirmed',
-		updated_at: new Date()
-	}).where(eq(sales.id, saleId));
-
-	return { success: true, message: 'Transaksi berhasil dikonfirmasi' };
+		return { success: true, message: 'Transaksi berhasil dikonfirmasi' };
+	});
 }
 
 export async function getSale(id: string) {
@@ -398,27 +444,25 @@ export async function deleteDraftSale(id: string) {
 	const [existing] = await db.select().from(sales).where(eq(sales.id, id)).limit(1);
 	if (!existing) throw new Error('Transaksi tidak ditemukan');
 
-	// Jika berstatus confirmed, sesuaikan kembali pergerakan stok
-	if (existing.status === 'confirmed' && existing.product_id) {
-		const netWeight = Number(existing.net_weight || 0);
-		if (netWeight > 0) {
-			const isWeighing = existing.sale_number?.startsWith('TMB-') || Number(existing.total_payment || 0) === 0;
-			if (isWeighing) {
-				// Saat penimbangan masuk gudang dihapus, stok yang tadinya bertambah harus dikurangi kembali
+	// Jika berstatus confirmed, hapus mutasi stok terkait transaksi ini agar Laporan Stok tidak menggembung
+	if (existing.status === 'confirmed') {
+		const removedMovements = await db
+			.delete(stockMovements)
+			.where(eq(stockMovements.referenceId, id))
+			.returning({ id: stockMovements.id });
+
+		// Fallback hanya jika tidak ada stock_movements ber-referenceId (data lama)
+		if (removedMovements.length === 0 && existing.product_id) {
+			const netWeight = Number(existing.net_weight || 0);
+			if (netWeight > 0) {
+				const isWeighing = existing.sale_number?.startsWith('TMB-') || Number(existing.total_payment || 0) === 0;
 				await db.insert(stockMovements).values({
 					productId: existing.product_id,
-					quantityChange: String(-netWeight),
-					movementType: 'MANUAL_OUT',
-					note: `Pembatalan/penghapusan penimbangan tepung ${existing.sale_number || ''}`,
-					referenceId: id
-				});
-			} else {
-				// Saat nota penjualan dihapus, stok yang tadinya keluar dikembalikan lagi ke gudang
-				await db.insert(stockMovements).values({
-					productId: existing.product_id,
-					quantityChange: String(netWeight),
-					movementType: 'MANUAL_IN',
-					note: `Pengembalian stok pembatalan/penghapusan penjualan ${existing.sale_number || ''}`,
+					quantityChange: String(isWeighing ? -netWeight : netWeight),
+					movementType: isWeighing ? 'MANUAL_OUT' : 'MANUAL_IN',
+					note: isWeighing
+						? `Pembatalan/penghapusan penimbangan tepung ${existing.sale_number || ''}`
+						: `Pengembalian stok pembatalan/penghapusan penjualan ${existing.sale_number || ''}`,
 					referenceId: id
 				});
 			}

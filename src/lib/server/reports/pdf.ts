@@ -94,7 +94,10 @@ function drawSalesReport(doc: InstanceType<typeof PDFDocument>, data: SalesRepor
 		doc.fillColor('#334155');
 		doc.text(fmtDateID(r.date), MARGIN + 4, y);
 		doc.text(r.buyerName.length > 22 ? r.buyerName.slice(0, 22) + '...' : r.buyerName, MARGIN + 84, y);
-		doc.text(reportTypeLabel(r.type), MARGIN + 224, y);
+		const typeLabel = r.type === 'sale' && r.netWeight
+			? `${reportTypeLabel(r.type)} (${r.netWeight.toLocaleString('id-ID')} kg)`
+			: reportTypeLabel(r.type);
+		doc.text(typeLabel, MARGIN + 224, y);
 		doc.text(fmtIDR(r.total), MARGIN + 334, y, { align: 'right', width: 92 });
 		doc.text(r.isDraft ? 'Draft' : reportStatusLabel(r.status), MARGIN + 434, y, { align: 'center', width: 72 });
 
@@ -121,12 +124,10 @@ function drawStockReport(doc: InstanceType<typeof PDFDocument>, data: StockRepor
 	doc.fillColor('#1e293b');
 
 	const cols = [
-		{ label: 'Produk', width: 160 },
-		{ label: 'Masuk', width: 80, align: 'right' as const },
-		{ label: 'Keluar', width: 80, align: 'right' as const },
-		{ label: 'Saldo', width: 80, align: 'right' as const },
-		{ label: 'Stok Min.', width: 70, align: 'right' as const },
-		{ label: 'Status', width: 70, align: 'center' as const }
+		{ label: 'Produk', width: 220 },
+		{ label: 'Stok Sekarang', width: 100, align: 'right' as const },
+		{ label: 'Jumlah Karung', width: 100, align: 'right' as const },
+		{ label: 'Status', width: 100, align: 'center' as const }
 	];
 
 	drawTableHeader(doc, cols);
@@ -136,18 +137,17 @@ function drawStockReport(doc: InstanceType<typeof PDFDocument>, data: StockRepor
 		checkPageBreak(doc, 750);
 		if (doc.y < MARGIN + 20) drawTableHeader(doc, cols);
 		const y = doc.y;
+		const isSafe = Number(r.closing) > Number(r.minimumStock);
 
 		doc.fillColor('#334155');
-		doc.text(`${r.name} (${r.code})`, MARGIN + 4, y, { width: 152 });
-		doc.text(fmtIDR(r.inQty).replace('Rp ', ''), MARGIN + 164, y, { align: 'right', width: 72 });
-		doc.text(fmtIDR(r.outQty).replace('Rp ', ''), MARGIN + 244, y, { align: 'right', width: 72 });
-		doc.text(fmtIDR(r.closing).replace('Rp ', ''), MARGIN + 324, y, { align: 'right', width: 72 });
-		doc.text(fmtIDR(r.minimumStock).replace('Rp ', ''), MARGIN + 404, y, { align: 'right', width: 62 });
-		doc.fillColor(r.isLow ? '#991b1b' : '#166534');
-		doc.text(r.isLow ? 'Kritis' : 'Normal', MARGIN + 468, y, { align: 'center', width: 62 });
+		doc.text(`${r.name} (${r.code})`, MARGIN + 4, y, { width: 212 });
+		doc.text(`${r.closing.toLocaleString('id-ID')} kg`, MARGIN + 224, y, { align: 'right', width: 92 });
+		doc.text(`${r.realSackCount.toLocaleString('id-ID')} karung`, MARGIN + 324, y, { align: 'right', width: 92 });
+		doc.fillColor(isSafe ? '#166534' : '#991b1b');
+		doc.text(isSafe ? 'Aman' : 'Di bawah minimum', MARGIN + 424, y, { align: 'center', width: 92 });
 
 		doc.fillColor('#1e293b');
-		doc.y = y + 16;
+		doc.y = y + 18;
 	}
 
 	checkPageBreak(doc, 730);
@@ -155,9 +155,8 @@ function drawStockReport(doc: InstanceType<typeof PDFDocument>, data: StockRepor
 	doc.rect(MARGIN, totalY, A4_WIDTH - MARGIN * 2, 18).fill('#f8fafc');
 	doc.font('Helvetica-Bold').fontSize(8).fillColor('#0f172a');
 	doc.text('Total', MARGIN + 4, totalY + 5);
-	doc.text(fmtIDR(data.totalRow.inQty).replace('Rp ', ''), MARGIN + 164, totalY + 5, { align: 'right', width: 72 });
-	doc.text(fmtIDR(data.totalRow.outQty).replace('Rp ', ''), MARGIN + 244, totalY + 5, { align: 'right', width: 72 });
-	doc.text(fmtIDR(data.totalRow.closing).replace('Rp ', ''), MARGIN + 324, totalY + 5, { align: 'right', width: 72 });
+	doc.text(`${data.totalRow.closing.toLocaleString('id-ID')} kg`, MARGIN + 224, totalY + 5, { align: 'right', width: 92 });
+	doc.text(`${(data.totalRow.totalSacks ?? 0).toLocaleString('id-ID')} karung`, MARGIN + 324, totalY + 5, { align: 'right', width: 92 });
 	doc.y = totalY + 22;
 	doc.fillColor('#1e293b');
 }
