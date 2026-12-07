@@ -1,14 +1,33 @@
-import { and, eq, gte, lte, sql, desc, isNull } from 'drizzle-orm';
+import { and, eq, gte, lte, sql, desc, isNull, inArray } from 'drizzle-orm';
 import { db } from '../db';
 import { user } from '../db/auth.schema';
 import { orders, orderItems } from '../db/schema/order';
 import { products, productCategories } from '../db/schema/product';
 import { productionEntries } from '../db/schema/production';
+import { cassavaReceipts } from '../db/schema/cassava';
 import { stockMovements } from '../db/schema/stock';
 import { sales } from '../db/schema/sales';
 import { getCassavaTargetKg } from '../production/service';
 
 type Period = 'today' | 'week' | 'month';
+const JKT_OFFSET_MS = 7 * 60 * 60 * 1000;
+const PAID_ORDER_STATUSES = ['PAID', 'PROCESSING', 'SHIPPED', 'COMPLETED'] as const;
+
+export function buildTrendDates(period: Period, now = new Date()): string[] {
+	const days = period === 'month' ? 30 : 7;
+	const jktNow = new Date(now.getTime() + JKT_OFFSET_MS);
+	const endUtcDay = Date.UTC(jktNow.getUTCFullYear(), jktNow.getUTCMonth(), jktNow.getUTCDate());
+	const dates: string[] = [];
+	for (let i = days - 1; i >= 0; i--) {
+		const d = new Date(endUtcDay - i * 86400000);
+		dates.push(d.toISOString().slice(0, 10));
+	}
+	return dates;
+}
+
+function jakartaDateExpr(col: any) {
+	return sql<string>`TO_CHAR((${col} AT TIME ZONE 'Asia/Jakarta'), 'YYYY-MM-DD')`;
+}
 
 function confirmedOfflineSaleWhere(...extra: any[]) {
 	return and(
@@ -55,6 +74,7 @@ export type DashboardData = {
 	totalUsers: number;
 	salesTrend: Array<{ date: string; total: number; count: number }>;
 	productionTrend: Array<{ date: string; totalKg: number }>;
+	marginTrend: Array<{ date: string; total: number; revenue: number; cost: number; byProduct: Record<string, number> }>;
 	recentTransactions: Array<{
 		id: string; customerName: string | null; totalAmount: string;
 		status: string; createdAt: Date | null; source: 'order' | 'sale';
@@ -63,7 +83,7 @@ export type DashboardData = {
 		id: string; name: string; currentStock: number; minimumStock: number; code: string;
 	}>;
 	categoryDistribution: Array<{ category: string; total: number }>;
-	marginPerProduct: Array<{ name: string; revenue: number; cost: number; margin: number | null }>;
+	marginPerProduct: Array<{ name: string; revenue: number; cost: number; profit: number; margin: number | null }>;
 	details: {
 		users: Array<{ id: string; name: string; email: string; role: string; createdAt: Date }>;
 		sales: Array<{ id: string; invoice: string; customerName: string; type: 'Online' | 'Offline'; amount: number; date: Date | null; status: string }>;
@@ -91,6 +111,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		criticalResult,
 		salesTrendResult,
 		productionTrendResult,
+		marginTrendResult,
 		transactionsResult,
 		categoryResult,
 	] = await Promise.allSettled([
@@ -99,8 +120,9 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		getProductionSummary(range.start, range.end),
 		getStockSummary(),
 		getStockAlerts(),
-		getSalesTrend(),
-		getProductionTrend(),
+		getSalesTrend(period),
+		getProductionTrend(period),
+		getMarginTrend(period),
 		getRecentTransactions(),
 		getCategoryDistribution(range.start, range.end),
 	]);
@@ -112,6 +134,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const criticalProducts = criticalResult.status === 'fulfilled' ? criticalResult.value : [];
 	const salesTrend = salesTrendResult.status === 'fulfilled' ? salesTrendResult.value : [];
 	const productionTrend = productionTrendResult.status === 'fulfilled' ? productionTrendResult.value : [];
+	const marginTrend = marginTrendResult.status === 'fulfilled' ? marginTrendResult.value : [];
 	const transactions = transactionsResult.status === 'fulfilled' ? transactionsResult.value : [];
 	const categoryDist = categoryResult.status === 'fulfilled' ? categoryResult.value : [];
 	const marginPerProductData = await getMarginPerProduct(range.start, range.end);
@@ -123,10 +146,14 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const targetKg = await getCassavaTargetKg();
 	const percentage = production.totalKg > 0 ? Math.round((production.totalKg / targetKg) * 100) : 0;
 
-	const marginPct = await getMarginSummary(range.start, range.end);
-	const profitTotal = marginPct !== null ? Math.round(sales.total * marginPct / 100) : sales.total;
-	const prevProfitTotal = marginPct !== null && prevSales.total > 0 ? Math.round(prevSales.total * marginPct / 100) : prevSales.total;
+	const marginData = await getMarginSummary(range.start, range.end);
+	const profitTotal = sales.total - marginData.hpp;
+	const prevMarginData = await getMarginSummary(range.prevStart, range.prevEnd);
+	const prevProfitTotal = prevSales.total - prevMarginData.hpp;
 	const profitChange = prevProfitTotal > 0 ? ((profitTotal - prevProfitTotal) / prevProfitTotal) * 100 : null;
+	const marginPct = sales.total > 0 && marginData.hpp > 0
+		? Math.round((profitTotal / sales.total) * 100 * 10) / 10
+		: null;
 
 	const details = await getDashboardDetails(range.start, range.end);
 
@@ -138,6 +165,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		totalUsers,
 		salesTrend,
 		productionTrend,
+		marginTrend,
 		recentTransactions: transactions,
 		stockAlerts: criticalProducts,
 		categoryDistribution: categoryDist,
@@ -151,12 +179,12 @@ export async function getDashboardDataWithMargins(periodStr: string): Promise<Da
 }
 
 async function getSalesSummary(start: Date, end: Date) {
-	// Online orders (PAID)
+	// Online orders (PAID & fulfilled)
 	const ordersResult = await db.select({
 		total: sql<string>`COALESCE(SUM(total_amount::numeric), 0)`,
 		count: sql<number>`COUNT(*)`,
 	}).from(orders)
-		.where(and(eq(orders.status, 'PAID'), gte(orders.createdAt, start), lte(orders.createdAt, end)))
+		.where(and(inArray(orders.status, [...PAID_ORDER_STATUSES]), gte(orders.createdAt, start), lte(orders.createdAt, end)))
 		.limit(1);
 
 	// Offline sales (confirmed)
@@ -178,7 +206,7 @@ async function getProductionSummary(start: Date, end: Date) {
 		totalKg: sql<string>`COALESCE(SUM(cassava_used_kg), 0)`,
 		count: sql<number>`COUNT(*)`,
 	}).from(productionEntries)
-		.where(and(eq(productionEntries.status, 'CONFIRMED'), gte(productionEntries.productionDate, start), lte(productionEntries.productionDate, end)))
+		.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), gte(productionEntries.productionDate, start), lte(productionEntries.productionDate, end)))
 		.limit(1);
 	return { totalKg: Number(result[0]?.totalKg || 0), count: Number(result[0]?.count || 0) };
 }
@@ -218,62 +246,71 @@ async function getStockAlerts() {
 	}));
 }
 
-async function getSalesTrend() {
-	// Online orders trend
-	const ordersTrend = await db.select({
-		date: sql<string>`DATE(${orders.createdAt})`,
-		total: sql<string>`COALESCE(SUM(total_amount::numeric), 0)`,
-		count: sql<number>`COUNT(*)`,
-	})
-		.from(orders)
-		.where(and(eq(orders.status, 'PAID'), gte(orders.createdAt, sql`NOW() - INTERVAL '7 days'`)))
-		.groupBy(sql`DATE(${orders.createdAt})`)
-		.orderBy(sql`DATE(${orders.createdAt})`);
+export async function getSalesTrend(period: Period) {
+	const dates = buildTrendDates(period);
+	const windowStart = new Date(dates[0] + 'T00:00:00+07:00');
+	const orderDateCol = jakartaDateExpr(orders.createdAt);
+	const saleDateCol = jakartaDateExpr(sales.sale_date);
 
-	// Offline sales trend
-	const salesTrend = await db.select({
-		date: sql<string>`DATE(${sales.sale_date})`,
-		total: sql<string>`COALESCE(SUM(total_payment::numeric), 0)`,
-		count: sql<number>`COUNT(*)`,
-	})
-		.from(sales)
-		.where(confirmedOfflineSaleWhere(gte(sales.sale_date, sql`NOW() - INTERVAL '7 days'`)))
-		.groupBy(sql`DATE(${sales.sale_date})`)
-		.orderBy(sql`DATE(${sales.sale_date})`);
+	const [ordersTrend, salesTrend] = await Promise.all([
+		db.select({
+			date: orderDateCol,
+			total: sql<string>`COALESCE(SUM(total_amount::numeric), 0)`,
+			count: sql<number>`COUNT(*)`,
+		})
+			.from(orders)
+			.where(and(inArray(orders.status, [...PAID_ORDER_STATUSES]), gte(orders.createdAt, windowStart)))
+			.groupBy(orderDateCol),
+		db.select({
+			date: saleDateCol,
+			total: sql<string>`COALESCE(SUM(total_payment::numeric), 0)`,
+			count: sql<number>`COUNT(*)`,
+		})
+			.from(sales)
+			.where(confirmedOfflineSaleWhere(gte(sales.sale_date, windowStart)))
+			.groupBy(saleDateCol)
+	]);
 
-	// Merge both trends by date
+	// Merge both trends by date, filling 0 for days without sales
 	const merged = new Map<string, { total: number; count: number }>();
 	for (const r of ordersTrend) {
-		const key = r.date;
-		const existing = merged.get(key) || { total: 0, count: 0 };
+		const existing = merged.get(r.date) || { total: 0, count: 0 };
 		existing.total += Number(r.total);
 		existing.count += Number(r.count);
-		merged.set(key, existing);
+		merged.set(r.date, existing);
 	}
 	for (const r of salesTrend) {
-		const key = r.date;
-		const existing = merged.get(key) || { total: 0, count: 0 };
+		const existing = merged.get(r.date) || { total: 0, count: 0 };
 		existing.total += Number(r.total);
 		existing.count += Number(r.count);
-		merged.set(key, existing);
+		merged.set(r.date, existing);
 	}
 
-	return Array.from(merged.entries())
-		.map(([date, v]) => ({ date, total: v.total, count: v.count }))
-		.sort((a, b) => a.date.localeCompare(b.date));
+	return dates.map((date) => ({
+		date,
+		total: merged.get(date)?.total ?? 0,
+		count: merged.get(date)?.count ?? 0,
+	}));
 }
 
-async function getProductionTrend() {
+export async function getProductionTrend(period: Period) {
+	const dates = buildTrendDates(period);
+	const windowStart = new Date(dates[0] + 'T00:00:00+07:00');
+	const prodDateCol = jakartaDateExpr(productionEntries.productionDate);
+
 	const result = await db.select({
-		date: sql<string>`DATE(${productionEntries.productionDate})`,
+		date: prodDateCol,
 		totalKg: sql<string>`COALESCE(SUM(cassava_used_kg), 0)`,
 	})
 		.from(productionEntries)
-		.where(and(eq(productionEntries.status, 'CONFIRMED'), gte(productionEntries.productionDate, sql`NOW() - INTERVAL '7 days'`)))
-		.groupBy(sql`DATE(${productionEntries.productionDate})`)
-		.orderBy(sql`DATE(${productionEntries.productionDate})`);
+		.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), gte(productionEntries.productionDate, windowStart)))
+		.groupBy(prodDateCol);
 
-	return result.map(r => ({ date: r.date, totalKg: Number(r.totalKg) }));
+	const byDate = new Map(result.map((r) => [r.date, Number(r.totalKg)]));
+	return dates.map((date) => ({
+		date,
+		totalKg: byDate.get(date) ?? 0,
+	}));
 }
 
 async function getRecentTransactions() {
@@ -348,50 +385,205 @@ async function getCategoryDistribution(start: Date, end: Date) {
 	return result.map(r => ({ category: r.category, total: Number(r.total) }));
 }
 
-async function getMarginSummary(start: Date, end: Date) {
-	const result = await db.select({
-		totalRevenue: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${orderItems.unitPrice}::numeric), 0)`,
-		totalCost: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${products.costPrice}::numeric), 0)`,
-	})
-		.from(orderItems)
-		.innerJoin(orders, eq(orders.id, orderItems.orderId))
-		.innerJoin(products, eq(products.id, orderItems.productId))
-		.where(and(eq(orders.status, 'PAID'), gte(orders.createdAt, start), lte(orders.createdAt, end), sql`${products.costPrice} IS NOT NULL`))
-		.limit(1);
+async function queryProductMarginAggregates(start: Date, end: Date) {
+	const [onlineRows, offlineRows] = await Promise.all([
+		db.select({
+			name: products.name,
+			unit: products.unit,
+			soldQty: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric), 0)`,
+			revenue: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${orderItems.unitPrice}::numeric), 0)`,
+			cost: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * COALESCE(${products.costPrice}::numeric, 0)), 0)`,
+		})
+			.from(orderItems)
+			.innerJoin(orders, eq(orders.id, orderItems.orderId))
+			.innerJoin(products, eq(products.id, orderItems.productId))
+			.where(and(inArray(orders.status, [...PAID_ORDER_STATUSES]), gte(orders.createdAt, start), lte(orders.createdAt, end)))
+			.groupBy(products.name, products.unit),
+		db.select({
+			name: sql<string>`COALESCE(${products.name}, 'Tepung Tapioka')`,
+			unit: sql<string>`COALESCE(${products.unit}, 'kg')`,
+			soldQty: sql<string>`COALESCE(SUM(${sales.net_weight}::numeric), 0)`,
+			revenue: sql<string>`COALESCE(SUM(${sales.total_payment}::numeric), 0)`,
+			cost: sql<string>`COALESCE(SUM(${sales.net_weight}::numeric * COALESCE(${products.costPrice}::numeric, 0)), 0)`,
+		})
+			.from(sales)
+			.leftJoin(products, eq(products.id, sales.product_id))
+			.where(confirmedOfflineSaleWhere(gte(sales.sale_date, start), lte(sales.sale_date, end)))
+			.groupBy(products.name, products.unit)
+	]);
 
-	const revenue = Number(result[0]?.totalRevenue || 0);
-	const cost = Number(result[0]?.totalCost || 0);
-	if (revenue > 0 && cost > 0) {
-		return Math.round(((revenue - cost) / revenue) * 100 * 10) / 10;
+	const merged = new Map<string, { name: string; unit: string; soldQty: number; revenue: number; cost: number }>();
+	for (const r of [...onlineRows, ...offlineRows]) {
+		const key = r.name || 'Tepung Tapioka';
+		const prev = merged.get(key) ?? { name: key, unit: r.unit || 'kg', soldQty: 0, revenue: 0, cost: 0 };
+		prev.soldQty += Number(r.soldQty || 0);
+		prev.revenue += Number(r.revenue || 0);
+		prev.cost += Number(r.cost || 0);
+		merged.set(key, prev);
 	}
-	return null;
+	return Array.from(merged.values());
 }
 
-async function getMarginPerProduct(start: Date, end: Date) {
-	const result = await db.select({
-		name: products.name,
-		revenue: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${orderItems.unitPrice}::numeric), 0)`,
-		cost: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${products.costPrice}::numeric), 0)`,
-	})
-		.from(orderItems)
-		.innerJoin(orders, eq(orders.id, orderItems.orderId))
-		.innerJoin(products, eq(products.id, orderItems.productId))
-		.where(and(eq(orders.status, 'PAID'), gte(orders.createdAt, start), lte(orders.createdAt, end), sql`${products.costPrice} IS NOT NULL`))
-		.groupBy(products.name);
+async function getPeriodHppPerKg(start: Date, end: Date): Promise<number> {
+	const [[cassavaRow], [prodRow]] = await Promise.all([
+		db.select({
+			totalCost: sql<string>`COALESCE(SUM(${cassavaReceipts.totalCost}::numeric), 0)`
+		})
+			.from(cassavaReceipts)
+			.where(and(isNull(cassavaReceipts.deletedAt), gte(cassavaReceipts.receiptDate, start), lte(cassavaReceipts.receiptDate, end)))
+			.limit(1),
+		db.select({
+			totalFlourKg: sql<string>`COALESCE(SUM(COALESCE(${productionEntries.tapiocaFlourResult}, ${productionEntries.quantityKg})::numeric), 0)`
+		})
+			.from(productionEntries)
+			.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), gte(productionEntries.productionDate, start), lte(productionEntries.productionDate, end)))
+			.limit(1)
+	]);
 
-	const mapped = result.map(r => {
-		const rev = Number(r.revenue);
-		const cst = Number(r.cost);
+	const cassavaCost = Number(cassavaRow?.totalCost || 0);
+	const totalFlourKg = Number(prodRow?.totalFlourKg || 0);
+	return totalFlourKg > 0 ? cassavaCost / totalFlourKg : 0;
+}
+
+async function getMarginSummary(start: Date, end: Date) {
+	const [items, rawHppPerKg] = await Promise.all([
+		queryProductMarginAggregates(start, end),
+		getPeriodHppPerKg(start, end)
+	]);
+	const revenue = items.reduce((s, r) => s + r.revenue, 0);
+	const productCost = items.reduce((s, r) => s + r.cost, 0);
+	const totalSoldKg = items.reduce((s, r) => s + r.soldQty, 0);
+	const hpp = Math.round(totalSoldKg * rawHppPerKg) + productCost;
+	return { revenue, hpp, rawHppPerKg, productCost };
+}
+
+export async function getMarginPerProduct(start: Date, end: Date) {
+	const [aggregates, activeProducts, rawHppPerKg] = await Promise.all([
+		queryProductMarginAggregates(start, end),
+		db.select({ name: products.name })
+			.from(products)
+			.where(and(isNull(products.deletedAt), eq(products.isActive, true))),
+		getPeriodHppPerKg(start, end)
+	]);
+
+	const map = new Map(aggregates.map((a) => [a.name, a]));
+	for (const p of activeProducts) {
+		if (!map.has(p.name)) {
+			map.set(p.name, { name: p.name, unit: 'kg', soldQty: 0, revenue: 0, cost: 0 });
+		}
+	}
+
+	const mapped = Array.from(map.values()).map((r) => {
+		// Bebankan HPP sesuai jumlah kg yang terjual: HPP penjualan = jumlah kg terjual * HPP per kg
+		const hpp = Math.round(r.soldQty * rawHppPerKg) + r.cost;
+		const profit = r.revenue - hpp;
 		return {
 			name: r.name,
-			revenue: rev,
-			cost: cst,
-			margin: rev > 0 ? Math.round(((rev - cst) / rev) * 100 * 10) / 10 : null,
+			revenue: r.revenue,
+			cost: hpp,
+			profit,
+			margin: r.revenue > 0 ? Math.round((profit / r.revenue) * 100 * 10) / 10 : 0,
 		};
 	});
 
-	mapped.sort((a, b) => (b.margin ?? -999) - (a.margin ?? -999));
+	mapped.sort((a, b) => b.profit - a.profit || b.revenue - a.revenue);
 	return mapped;
+}
+
+export async function getMarginTrend(period: Period) {
+	const dates = buildTrendDates(period);
+	const windowStart = new Date(dates[0] + 'T00:00:00+07:00');
+	const orderDateCol = jakartaDateExpr(orders.createdAt);
+	const saleDateCol = jakartaDateExpr(sales.sale_date);
+	const cassavaDateCol = jakartaDateExpr(cassavaReceipts.receiptDate);
+	const prodDateCol = jakartaDateExpr(productionEntries.productionDate);
+
+	const [onlineDaily, offlineDaily, cassavaDaily, prodDaily] = await Promise.all([
+		db.select({
+			date: orderDateCol,
+			name: products.name,
+			soldQty: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric), 0)`,
+			revenue: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${orderItems.unitPrice}::numeric), 0)`,
+			cost: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * COALESCE(${products.costPrice}::numeric, 0)), 0)`,
+		})
+			.from(orderItems)
+			.innerJoin(orders, eq(orders.id, orderItems.orderId))
+			.innerJoin(products, eq(products.id, orderItems.productId))
+			.where(and(inArray(orders.status, [...PAID_ORDER_STATUSES]), gte(orders.createdAt, windowStart)))
+			.groupBy(orderDateCol, products.name),
+		db.select({
+			date: saleDateCol,
+			name: sql<string>`COALESCE(${products.name}, 'Tepung Tapioka')`,
+			soldQty: sql<string>`COALESCE(SUM(${sales.net_weight}::numeric), 0)`,
+			revenue: sql<string>`COALESCE(SUM(${sales.total_payment}::numeric), 0)`,
+			cost: sql<string>`COALESCE(SUM(${sales.net_weight}::numeric * COALESCE(${products.costPrice}::numeric, 0)), 0)`,
+		})
+			.from(sales)
+			.leftJoin(products, eq(products.id, sales.product_id))
+			.where(confirmedOfflineSaleWhere(gte(sales.sale_date, windowStart)))
+			.groupBy(saleDateCol, products.name),
+		db.select({
+			date: cassavaDateCol,
+			totalCost: sql<string>`COALESCE(SUM(${cassavaReceipts.totalCost}::numeric), 0)`
+		})
+			.from(cassavaReceipts)
+			.where(and(isNull(cassavaReceipts.deletedAt), gte(cassavaReceipts.receiptDate, windowStart)))
+			.groupBy(cassavaDateCol),
+		db.select({
+			date: prodDateCol,
+			totalFlourKg: sql<string>`COALESCE(SUM(COALESCE(${productionEntries.tapiocaFlourResult}, ${productionEntries.quantityKg})::numeric), 0)`
+		})
+			.from(productionEntries)
+			.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), gte(productionEntries.productionDate, windowStart)))
+			.groupBy(prodDateCol)
+	]);
+
+	const cassavaByDate = new Map(cassavaDaily.map((c) => [c.date, Number(c.totalCost || 0)]));
+	const flourByDate = new Map(prodDaily.map((p) => [p.date, Number(p.totalFlourKg || 0)]));
+	const dayMap = new Map<string, { revenue: number; productCost: number; prodRev: Record<string, number>; prodCost: Record<string, number>; prodQty: Record<string, number> }>();
+
+	for (const r of [...onlineDaily, ...offlineDaily]) {
+		const rev = Number(r.revenue || 0);
+		const cst = Number(r.cost || 0);
+		const qty = Number(r.soldQty || 0);
+		const prodName = r.name || 'Tepung Tapioka';
+		const entry = dayMap.get(r.date) ?? { revenue: 0, productCost: 0, prodRev: {}, prodCost: {}, prodQty: {} };
+		entry.revenue += rev;
+		entry.productCost += cst;
+		entry.prodRev[prodName] = (entry.prodRev[prodName] ?? 0) + rev;
+		entry.prodCost[prodName] = (entry.prodCost[prodName] ?? 0) + cst;
+		entry.prodQty[prodName] = (entry.prodQty[prodName] ?? 0) + qty;
+		dayMap.set(r.date, entry);
+	}
+
+	return dates.map((date) => {
+		const entry = dayMap.get(date);
+		const dayCassavaCost = cassavaByDate.get(date) ?? 0;
+		const dayFlourKg = flourByDate.get(date) ?? 0;
+		const dayHppPerKg = dayFlourKg > 0 ? dayCassavaCost / dayFlourKg : 0;
+
+		const revenue = entry?.revenue ?? 0;
+		let hpp = 0;
+		const byProduct: Record<string, number> = {};
+
+		if (entry) {
+			for (const [prodName, prodRev] of Object.entries(entry.prodRev)) {
+				const prodQty = entry.prodQty[prodName] ?? 0;
+				const prodHpp = Math.round(prodQty * dayHppPerKg) + (entry.prodCost[prodName] ?? 0);
+				hpp += prodHpp;
+				byProduct[prodName] = Math.max(0, prodRev - prodHpp);
+			}
+		}
+
+		const total = Math.max(0, revenue - hpp);
+		return {
+			date,
+			total,
+			revenue,
+			cost: hpp,
+			byProduct,
+		};
+	});
 }
 
 async function getTotalUsers(): Promise<number> {
@@ -521,30 +713,19 @@ async function getDashboardDetails(start: Date, end: Date) {
 	});
 
 	// 5. Detailed Profit Analysis
-	const marginItems = await db.select({
-		name: products.name,
-		unit: products.unit,
-		soldQty: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric), 0)`,
-		revenue: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${orderItems.unitPrice}::numeric), 0)`,
-		cost: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric * ${products.costPrice}::numeric), 0)`,
-	})
-		.from(orderItems)
-		.innerJoin(orders, eq(orders.id, orderItems.orderId))
-		.innerJoin(products, eq(products.id, orderItems.productId))
-		.where(and(eq(orders.status, 'PAID'), gte(orders.createdAt, start), lte(orders.createdAt, end), sql`${products.costPrice} IS NOT NULL`))
-		.groupBy(products.name, products.unit);
+	const marginAggregates = await queryProductMarginAggregates(start, end);
 
 	let totalRevenue = 0;
 	let totalCost = 0;
-	const profitItems = marginItems.map(m => {
-		const rev = Number(m.revenue);
-		const cst = Number(m.cost);
+	const profitItems = marginAggregates.map(m => {
+		const rev = m.revenue;
+		const cst = m.cost;
 		const prof = rev - cst;
 		totalRevenue += rev;
 		totalCost += cst;
 		return {
 			name: m.name,
-			soldQty: Number(m.soldQty),
+			soldQty: m.soldQty,
 			unit: m.unit,
 			revenue: rev,
 			cost: cst,

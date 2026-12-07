@@ -92,6 +92,18 @@ function dateCond<T extends { createdAt?: Date | null; sale_date?: Date | null; 
 	return clauses.length ? and(...clauses) : undefined;
 }
 
+/**
+ * Normalize MIN/MAX aggregate values returned by PostgreSQL drivers (often strings)
+ * into valid Date objects for DateRange.
+ */
+function buildDateRange(minDate: Date | string | null | undefined, maxDate: Date | string | null | undefined): DateRange {
+	if (!minDate || !maxDate) return null;
+	const start = minDate instanceof Date ? minDate : new Date(minDate);
+	const end = maxDate instanceof Date ? maxDate : new Date(maxDate);
+	if (isNaN(start.getTime()) || isNaN(end.getTime())) return null;
+	return { start, end };
+}
+
 export async function getSalesReport(f: { start?: Date; end?: Date; page?: number; limit?: number }): Promise<SalesReport> {
 	const page = f.page ?? 1;
 	const limit = f.limit ?? PAGE_LIMIT;
@@ -199,7 +211,7 @@ export async function getStockReport(f: { start?: Date; end?: Date; page?: numbe
 			.leftJoin(saleItems, eq(sales.id, saleItems.sale_id))
 			.where(sackWhere)
 			.groupBy(sales.product_id, sales.sale_number),
-		db.select({ minDate: sql<Date | null>`MIN(${stockMovements.movementDate})`, maxDate: sql<Date | null>`MAX(${stockMovements.movementDate})` }).from(stockMovements).where(dateCond(stockMovements.movementDate, f.start, f.end)),
+		db.select({ minDate: sql<Date | string | null>`MIN(${stockMovements.movementDate})`, maxDate: sql<Date | string | null>`MAX(${stockMovements.movementDate})` }).from(stockMovements).where(dateCond(stockMovements.movementDate, f.start, f.end)),
 		db.select({
 			id: stockMovements.id,
 			productId: stockMovements.productId,
@@ -261,7 +273,7 @@ export async function getStockReport(f: { start?: Date; end?: Date; page?: numbe
 	const totalPages = Math.ceil(total / limit);
 	const offset = (page - 1) * limit;
 	const paginatedRows = rows.slice(offset, offset + limit);
-	const dataRange: DateRange = dateRow[0]?.minDate && dateRow[0]?.maxDate ? { start: dateRow[0].minDate, end: dateRow[0].maxDate } : null;
+	const dataRange: DateRange = buildDateRange(dateRow[0]?.minDate, dateRow[0]?.maxDate);
 	const totalRow = rows.reduce(
 		(acc, r) => ({
 			opening: acc.opening + r.opening,
@@ -298,7 +310,7 @@ export async function getProductionReport(f: { start?: Date; end?: Date; page?: 
 			.innerJoin(products, eq(products.id, productionEntries.productId))
 			.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), dateCond(productionEntries.productionDate, f.start, f.end)))
 			.orderBy(desc(productionEntries.productionDate)),
-		db.select({ minDate: sql<Date | null>`MIN(${productionEntries.productionDate})`, maxDate: sql<Date | null>`MAX(${productionEntries.productionDate})` })
+		db.select({ minDate: sql<Date | string | null>`MIN(${productionEntries.productionDate})`, maxDate: sql<Date | string | null>`MAX(${productionEntries.productionDate})` })
 			.from(productionEntries)
 			.where(and(eq(productionEntries.status, 'CONFIRMED'), isNull(productionEntries.deletedAt), dateCond(productionEntries.productionDate, f.start, f.end)))
 	]);
@@ -309,7 +321,7 @@ export async function getProductionReport(f: { start?: Date; end?: Date; page?: 
 	const totalPages = Math.ceil(total / limit);
 	const offset = (page - 1) * limit;
 	const paginatedRows = mapped.slice(offset, offset + limit);
-	const dataRange: DateRange = dateRow[0]?.minDate && dateRow[0]?.maxDate ? { start: dateRow[0].minDate, end: dateRow[0].maxDate } : null;
+	const dataRange: DateRange = buildDateRange(dateRow[0]?.minDate, dateRow[0]?.maxDate);
 
 	return { summary: { totalKg, totalBatches: total }, rows: paginatedRows, totalRow: { totalKg, totalBatches: total }, pagination: { page, limit, total, totalPages }, dataRange };
 }

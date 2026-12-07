@@ -129,7 +129,14 @@
 					</div>
 					<div class="grid gap-2">
 						<Label for="code">Kode Produk</Label>
-						<Input id="code" name="code" placeholder="Auto-generate" bind:value={code} disabled={!!product} class="text-[16px]" />
+						<Input
+							id="code"
+							value={product ? code : ''}
+							placeholder="Otomatis dibuat oleh sistem"
+							disabled
+							readonly
+							class="bg-muted/50 text-[16px] text-muted-foreground"
+						/>
 					</div>
 					<div class="grid gap-2">
 						<Label for="price">Harga *</Label>

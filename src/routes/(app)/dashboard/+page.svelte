@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { FileDown, Users, ShoppingCart, Factory, Package, TrendingUp } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
+	import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '$lib/components/ui/dialog';
 	import KPICard from '$lib/components/dashboard/KPICard.svelte';
 	import SalesAreaChart from '$lib/components/dashboard/SalesAreaChart.svelte';
 	import ProductionAreaChart from '$lib/components/dashboard/ProductionAreaChart.svelte';
@@ -22,6 +23,16 @@
 		currentPeriod = data.period;
 	});
 	let loading = $state(false);
+	let activeDetail = $state<'users' | 'sales' | 'production' | 'stock' | 'profit' | null>(null);
+
+	function fmtDateID(d: string | Date | null | undefined): string {
+		if (!d) return '-';
+		return new Date(d).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+	}
+
+	function fmtIDR(v: number): string {
+		return 'Rp ' + Number(v || 0).toLocaleString('id-ID');
+	}
 
 	const compareLabels: Record<string, string> = { today: 'vs kemarin', week: 'vs pekan lalu', month: 'vs bulan lalu' };
 	let compareLabel = $derived(compareLabels[currentPeriod] || '');
@@ -90,6 +101,7 @@
 			icon={Users}
 			accentColor="purple"
 			loading={loading}
+			onclick={() => (activeDetail = 'users')}
 		/>
 		<KPICard
 			title="Penjualan"
@@ -100,6 +112,7 @@
 			accentColor="emerald"
 			loading={loading}
 			{compareLabel}
+			onclick={() => (activeDetail = 'sales')}
 		/>
 		<KPICard
 			title="Produksi"
@@ -109,6 +122,7 @@
 			accentColor="amber"
 			loading={loading}
 			{compareLabel}
+			onclick={() => (activeDetail = 'production')}
 		/>
 		<KPICard
 			title="Sisa Stok"
@@ -121,6 +135,7 @@
 			accentColor="blue"
 			loading={loading}
 			{compareLabel}
+			onclick={() => (activeDetail = 'stock')}
 		/>
 		<KPICard
 			title="Laba Bersih"
@@ -133,6 +148,7 @@
 			accentColor="primary"
 			loading={loading}
 			{compareLabel}
+			onclick={() => (activeDetail = 'profit')}
 		/>
 	</div>
 
@@ -154,7 +170,186 @@
 			<SkeletonWidget height="h-64" />
 		{:else}
 			<RecentTransactions transactions={dashboardData.recentTransactions} />
-			<MarginPieChart data={dashboardData.marginPerProduct} />
+			<MarginPieChart data={dashboardData.marginPerProduct} trendData={dashboardData.marginTrend} />
 		{/if}
 	</div>
 </div>
+
+<!-- Modal Detail Kartu KPI -->
+<Dialog
+	open={activeDetail !== null}
+	onOpenChange={(open) => {
+		if (!open) activeDetail = null;
+	}}
+>
+	<DialogContent class="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+		<DialogHeader>
+			<DialogTitle>
+				{#if activeDetail === 'users'}Detail Total User
+				{:else if activeDetail === 'sales'}Detail Penjualan
+				{:else if activeDetail === 'production'}Detail Produksi
+				{:else if activeDetail === 'stock'}Detail Sisa Stok
+				{:else if activeDetail === 'profit'}Detail Laba Bersih & HPP
+				{/if}
+			</DialogTitle>
+			<DialogDescription>
+				Ringkasan data periode {currentPeriod === 'today' ? 'Hari Ini' : currentPeriod === 'week' ? 'Minggu Ini' : 'Bulan Ini'}
+			</DialogDescription>
+		</DialogHeader>
+
+		{#if activeDetail === 'users'}
+			<div class="overflow-x-auto rounded-lg border">
+				<table class="w-full text-xs">
+					<thead class="bg-muted/50">
+						<tr>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Nama</th>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Email</th>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Role</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Terdaftar</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y">
+						{#each dashboardData.details?.users || [] as u}
+							<tr>
+								<td class="px-3 py-2 font-medium">{u.name}</td>
+								<td class="px-3 py-2 text-muted-foreground">{u.email}</td>
+								<td class="px-3 py-2 capitalize">{u.role.replaceAll('_', ' ')}</td>
+								<td class="px-3 py-2 text-right text-muted-foreground">{fmtDateID(u.createdAt)}</td>
+							</tr>
+						{:else}
+							<tr><td colspan="4" class="px-3 py-6 text-center text-muted-foreground">Tidak ada data user</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else if activeDetail === 'sales'}
+			<div class="overflow-x-auto rounded-lg border">
+				<table class="w-full text-xs">
+					<thead class="bg-muted/50">
+						<tr>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">No. Nota</th>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Pembeli</th>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Tipe</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Nominal</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Tanggal</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y">
+						{#each dashboardData.details?.sales || [] as s}
+							<tr>
+								<td class="px-3 py-2 font-mono">{s.invoice}</td>
+								<td class="px-3 py-2 font-medium">{s.customerName}</td>
+								<td class="px-3 py-2">{s.type}</td>
+								<td class="px-3 py-2 text-right font-semibold">{fmtIDR(s.amount)}</td>
+								<td class="px-3 py-2 text-right text-muted-foreground">{fmtDateID(s.date)}</td>
+							</tr>
+						{:else}
+							<tr><td colspan="5" class="px-3 py-6 text-center text-muted-foreground">Belum ada transaksi penjualan pada periode ini</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else if activeDetail === 'production'}
+			<div class="overflow-x-auto rounded-lg border">
+				<table class="w-full text-xs">
+					<thead class="bg-muted/50">
+						<tr>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Tanggal</th>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Produk</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Singkong (kg)</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Hasil (kg)</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Rendemen</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y">
+						{#each dashboardData.details?.productions || [] as p}
+							<tr>
+								<td class="px-3 py-2 text-muted-foreground">{fmtDateID(p.date)}</td>
+								<td class="px-3 py-2 font-medium">{p.productName}</td>
+								<td class="px-3 py-2 text-right">{p.cassavaUsedKg.toLocaleString('id-ID')} kg</td>
+								<td class="px-3 py-2 text-right font-semibold">{p.quantityKg.toLocaleString('id-ID')} kg</td>
+								<td class="px-3 py-2 text-right">{p.yieldPct}%</td>
+							</tr>
+						{:else}
+							<tr><td colspan="5" class="px-3 py-6 text-center text-muted-foreground">Belum ada produksi terkonfirmasi pada periode ini</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else if activeDetail === 'stock'}
+			<div class="overflow-x-auto rounded-lg border">
+				<table class="w-full text-xs">
+					<thead class="bg-muted/50">
+						<tr>
+							<th class="px-3 py-2 text-left font-medium text-muted-foreground">Produk</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Stok Sekarang</th>
+							<th class="px-3 py-2 text-right font-medium text-muted-foreground">Minimum</th>
+							<th class="px-3 py-2 text-center font-medium text-muted-foreground">Status</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y">
+						{#each dashboardData.details?.stocks || [] as st}
+							<tr>
+								<td class="px-3 py-2">
+									<p class="font-medium">{st.name}</p>
+									<p class="text-[11px] text-muted-foreground">{st.code}</p>
+								</td>
+								<td class="px-3 py-2 text-right font-semibold">{st.currentStock.toLocaleString('id-ID')} kg</td>
+								<td class="px-3 py-2 text-right text-muted-foreground">{st.minimumStock.toLocaleString('id-ID')} kg</td>
+								<td class="px-3 py-2 text-center">
+									<span class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium {st.status === 'Kritis' ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary'}">
+										{st.status === 'Kritis' ? 'Di bawah minimum' : 'Aman'}
+									</span>
+								</td>
+							</tr>
+						{:else}
+							<tr><td colspan="4" class="px-3 py-6 text-center text-muted-foreground">Belum ada produk aktif</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else if activeDetail === 'profit'}
+			<div class="space-y-3">
+				<div class="grid grid-cols-3 gap-2 text-xs">
+					<div class="rounded-lg border bg-muted/30 p-2.5">
+						<p class="text-muted-foreground">Total Penjualan</p>
+						<p class="mt-0.5 font-bold">{fmtIDR(dashboardData.sales.total)}</p>
+					</div>
+					<div class="rounded-lg border bg-muted/30 p-2.5">
+						<p class="text-muted-foreground">Total HPP</p>
+						<p class="mt-0.5 font-bold">{fmtIDR(Math.max(0, dashboardData.sales.total - dashboardData.revenue.total))}</p>
+					</div>
+					<div class="rounded-lg border bg-primary/10 p-2.5">
+						<p class="text-primary">Laba Bersih</p>
+						<p class="mt-0.5 font-bold text-primary">{fmtIDR(dashboardData.revenue.total)}</p>
+					</div>
+				</div>
+				<div class="overflow-x-auto rounded-lg border">
+					<table class="w-full text-xs">
+						<thead class="bg-muted/50">
+							<tr>
+								<th class="px-3 py-2 text-left font-medium text-muted-foreground">Produk</th>
+								<th class="px-3 py-2 text-right font-medium text-muted-foreground">Penjualan</th>
+								<th class="px-3 py-2 text-right font-medium text-muted-foreground">HPP</th>
+								<th class="px-3 py-2 text-right font-medium text-muted-foreground">Margin</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y">
+							{#each dashboardData.marginPerProduct || [] as m}
+								{@const profit = m.profit ?? (m.revenue - m.cost)}
+								<tr>
+									<td class="px-3 py-2 font-medium">{m.name}</td>
+									<td class="px-3 py-2 text-right">{fmtIDR(m.revenue)}</td>
+									<td class="px-3 py-2 text-right text-muted-foreground">{fmtIDR(m.cost)}</td>
+									<td class="px-3 py-2 text-right font-semibold">{fmtIDR(profit)} {m.revenue > 0 && m.margin !== null ? `(${m.margin}%)` : ''}</td>
+								</tr>
+							{:else}
+								<tr><td colspan="4" class="px-3 py-6 text-center text-muted-foreground">Belum ada rincian laba pada periode ini</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		{/if}
+	</DialogContent>
+</Dialog>
