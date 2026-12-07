@@ -42,10 +42,15 @@ export const GET: RequestHandler = async (event) => {
 
 	const monthLabel = query.month ? (() => { const [yRaw, mRaw] = query.month.split('-'); return new Date(Number(yRaw), Number(mRaw) - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }); })() : '';
 
+	const fmtRangeDate = (d: Date | string) => {
+		const dt = d instanceof Date ? d : new Date(d);
+		return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+	};
+
 	const periodLabel =
-		query.period === 'all' ? (data.dataRange ? `Semua Waktu (${data.dataRange.start.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })} – ${data.dataRange.end.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })})` : 'Semua Waktu')
+		query.period === 'all' ? (data.dataRange ? `Semua Waktu (${fmtRangeDate(data.dataRange.start)} – ${fmtRangeDate(data.dataRange.end)})` : 'Semua Waktu')
 		: query.period === 'month-pick' ? `Bulan: ${monthLabel}`
-		: range ? `${range.start.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })} – ${range.end.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}` : '-';
+		: range ? `${fmtRangeDate(range.start)} – ${fmtRangeDate(range.end)}` : '-';
 
 	const typeLabels: Record<string, string> = { sales: 'penjualan', stock: 'stok', production: 'produksi' };
 	const filename =
