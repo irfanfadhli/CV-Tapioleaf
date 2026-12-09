@@ -7,6 +7,7 @@ import { productionEntries } from '../db/schema/production';
 import { cassavaReceipts } from '../db/schema/cassava';
 import { stockMovements } from '../db/schema/stock';
 import { sales } from '../db/schema/sales';
+import { biayaOperasional } from '../db/schema/operational-cost';
 import { getCassavaTargetKg } from '../production/service';
 
 type Period = 'today' | 'week' | 'month';
@@ -93,7 +94,12 @@ export type DashboardData = {
 			totalRevenue: number;
 			totalCost: number;
 			grossProfit: number;
+			operationalCostTotal: number;
+			netProfit: number;
+			grossMarginPct: number;
+			netMarginPct: number;
 			marginPct: number | null;
+			operationalCosts: Array<{ id: string; jenis: string; jumlah: number; tanggal: string; catatan: string | null }>;
 			items: Array<{ name: string; soldQty: number; unit: string; revenue: number; cost: number; profit: number; marginPct: number | null }>;
 		};
 	};
@@ -146,16 +152,80 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const targetKg = await getCassavaTargetKg();
 	const percentage = production.totalKg > 0 ? Math.round((production.totalKg / targetKg) * 100) : 0;
 
+	const toJakartaYmd = (d: Date) =>
+		new Date(d.getTime() + JKT_OFFSET_MS).toISOString().slice(0, 10);
+	const startYmd = toJakartaYmd(range.start);
+	const endYmd = toJakartaYmd(range.end);
+	const prevStartYmd = toJakartaYmd(range.prevStart);
+	const prevEndYmd = toJakartaYmd(range.prevEnd);
+
+	const [opCostsRows, prevOpCostsResult] = await Promise.all([
+		db
+			.select({
+				id: biayaOperasional.id,
+				jenis: biayaOperasional.jenis,
+				jumlah: biayaOperasional.jumlah,
+				tanggal: biayaOperasional.tanggal,
+				catatan: biayaOperasional.catatan
+			})
+			.from(biayaOperasional)
+			.where(
+				and(
+					isNull(biayaOperasional.deletedAt),
+					gte(biayaOperasional.tanggal, startYmd),
+					lte(biayaOperasional.tanggal, endYmd)
+				)
+			)
+			.orderBy(desc(biayaOperasional.tanggal), desc(biayaOperasional.createdAt)),
+		db
+			.select({
+				total: sql<string>`COALESCE(SUM(${biayaOperasional.jumlah}::numeric), 0)`
+			})
+			.from(biayaOperasional)
+			.where(
+				and(
+					isNull(biayaOperasional.deletedAt),
+					gte(biayaOperasional.tanggal, prevStartYmd),
+					lte(biayaOperasional.tanggal, prevEndYmd)
+				)
+			)
+	]);
+
+	const operationalCosts = opCostsRows.map((r) => ({
+		id: r.id,
+		jenis: r.jenis,
+		jumlah: Number(r.jumlah || 0),
+		tanggal: r.tanggal,
+		catatan: r.catatan ?? null
+	}));
+	const operationalCostTotal = operationalCosts.reduce((sum, r) => sum + r.jumlah, 0);
+	const prevOperationalCostTotal = Number(prevOpCostsResult[0]?.total || 0);
+
 	const marginData = await getMarginSummary(range.start, range.end);
-	const profitTotal = sales.total - marginData.hpp;
+	const grossProfit = sales.total - marginData.hpp;
+	const profitTotal = grossProfit - operationalCostTotal;
 	const prevMarginData = await getMarginSummary(range.prevStart, range.prevEnd);
-	const prevProfitTotal = prevSales.total - prevMarginData.hpp;
+	const prevProfitTotal = prevSales.total - prevMarginData.hpp - prevOperationalCostTotal;
 	const profitChange = prevProfitTotal > 0 ? ((profitTotal - prevProfitTotal) / prevProfitTotal) * 100 : null;
-	const marginPct = sales.total > 0 && marginData.hpp > 0
-		? Math.round((profitTotal / sales.total) * 100 * 10) / 10
-		: null;
+	const grossMarginPct = sales.total > 0 ? Math.round((grossProfit / sales.total) * 1000) / 10 : 0;
+	const netMarginPct = sales.total > 0 ? Math.round((profitTotal / sales.total) * 1000) / 10 : 0;
+	const marginPct = sales.total > 0 ? netMarginPct : null;
 
 	const details = await getDashboardDetails(range.start, range.end);
+	const detailsWithProfit: DashboardData['details'] = {
+		...details,
+		profit: {
+			...details.profit,
+			totalRevenue: sales.total,
+			totalCost: marginData.hpp,
+			grossProfit,
+			operationalCostTotal,
+			netProfit: profitTotal,
+			grossMarginPct,
+			netMarginPct,
+			operationalCosts
+		}
+	};
 
 	return {
 		sales: { total: sales.total, count: sales.count, change: salesChange },
@@ -170,7 +240,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		stockAlerts: criticalProducts,
 		categoryDistribution: categoryDist,
 		marginPerProduct: marginPerProductData,
-		details,
+		details: detailsWithProfit,
 	};
 }
 

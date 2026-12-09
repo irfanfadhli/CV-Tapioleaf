@@ -12,6 +12,7 @@
 	import StockAlertBanner from '$lib/components/dashboard/StockAlertBanner.svelte';
 	import PeriodFilter from '$lib/components/dashboard/PeriodFilter.svelte';
 	import SkeletonWidget from '$lib/components/dashboard/SkeletonWidget.svelte';
+	import NetProfitModalContent from '$lib/components/dashboard/NetProfitModalContent.svelte';
 
 	let { data } = $props();
 
@@ -189,7 +190,7 @@
 				{:else if activeDetail === 'sales'}Detail Penjualan
 				{:else if activeDetail === 'production'}Detail Produksi
 				{:else if activeDetail === 'stock'}Detail Sisa Stok
-				{:else if activeDetail === 'profit'}Detail Laba Bersih & HPP
+				{:else if activeDetail === 'profit'}Rincian Laba Bersih
 				{/if}
 			</DialogTitle>
 			<DialogDescription>
@@ -309,47 +310,10 @@
 				</table>
 			</div>
 		{:else if activeDetail === 'profit'}
-			<div class="space-y-3">
-				<div class="grid grid-cols-3 gap-2 text-xs">
-					<div class="rounded-lg border bg-muted/30 p-2.5">
-						<p class="text-muted-foreground">Total Penjualan</p>
-						<p class="mt-0.5 font-bold">{fmtIDR(dashboardData.sales.total)}</p>
-					</div>
-					<div class="rounded-lg border bg-muted/30 p-2.5">
-						<p class="text-muted-foreground">Total HPP</p>
-						<p class="mt-0.5 font-bold">{fmtIDR(Math.max(0, dashboardData.sales.total - dashboardData.revenue.total))}</p>
-					</div>
-					<div class="rounded-lg border bg-primary/10 p-2.5">
-						<p class="text-primary">Laba Bersih</p>
-						<p class="mt-0.5 font-bold text-primary">{fmtIDR(dashboardData.revenue.total)}</p>
-					</div>
-				</div>
-				<div class="overflow-x-auto rounded-lg border">
-					<table class="w-full text-xs">
-						<thead class="bg-muted/50">
-							<tr>
-								<th class="px-3 py-2 text-left font-medium text-muted-foreground">Produk</th>
-								<th class="px-3 py-2 text-right font-medium text-muted-foreground">Penjualan</th>
-								<th class="px-3 py-2 text-right font-medium text-muted-foreground">HPP</th>
-								<th class="px-3 py-2 text-right font-medium text-muted-foreground">Margin</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each dashboardData.marginPerProduct || [] as m}
-								{@const profit = m.profit ?? (m.revenue - m.cost)}
-								<tr>
-									<td class="px-3 py-2 font-medium">{m.name}</td>
-									<td class="px-3 py-2 text-right">{fmtIDR(m.revenue)}</td>
-									<td class="px-3 py-2 text-right text-muted-foreground">{fmtIDR(m.cost)}</td>
-									<td class="px-3 py-2 text-right font-semibold">{fmtIDR(profit)} {m.revenue > 0 && m.margin !== null ? `(${m.margin}%)` : ''}</td>
-								</tr>
-							{:else}
-								<tr><td colspan="4" class="px-3 py-6 text-center text-muted-foreground">Belum ada rincian laba pada periode ini</td></tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			</div>
+			<NetProfitModalContent
+				profit={dashboardData.details.profit}
+				marginPerProduct={dashboardData.marginPerProduct}
+			/>
 		{/if}
 	</DialogContent>
 </Dialog>
