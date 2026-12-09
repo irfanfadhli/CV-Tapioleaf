@@ -159,47 +159,61 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const prevStartYmd = toJakartaYmd(range.prevStart);
 	const prevEndYmd = toJakartaYmd(range.prevEnd);
 
-	const [opCostsRows, prevOpCostsResult] = await Promise.all([
-		db
-			.select({
-				id: biayaOperasional.id,
-				jenis: biayaOperasional.jenis,
-				jumlah: biayaOperasional.jumlah,
-				tanggal: biayaOperasional.tanggal,
-				catatan: biayaOperasional.catatan
-			})
-			.from(biayaOperasional)
-			.where(
-				and(
-					isNull(biayaOperasional.deletedAt),
-					gte(biayaOperasional.tanggal, startYmd),
-					lte(biayaOperasional.tanggal, endYmd)
-				)
-			)
-			.orderBy(desc(biayaOperasional.tanggal), desc(biayaOperasional.createdAt)),
-		db
-			.select({
-				total: sql<string>`COALESCE(SUM(${biayaOperasional.jumlah}::numeric), 0)`
-			})
-			.from(biayaOperasional)
-			.where(
-				and(
-					isNull(biayaOperasional.deletedAt),
-					gte(biayaOperasional.tanggal, prevStartYmd),
-					lte(biayaOperasional.tanggal, prevEndYmd)
-				)
-			)
-	]);
+	let operationalCosts: Array<{
+		id: string;
+		jenis: string;
+		jumlah: number;
+		tanggal: string;
+		catatan: string | null;
+	}> = [];
+	let prevOperationalCostTotal = 0;
 
-	const operationalCosts = opCostsRows.map((r) => ({
-		id: r.id,
-		jenis: r.jenis,
-		jumlah: Number(r.jumlah || 0),
-		tanggal: r.tanggal,
-		catatan: r.catatan ?? null
-	}));
+	try {
+		const [opCostsRows, prevOpCostsResult] = await Promise.all([
+			db
+				.select({
+					id: biayaOperasional.id,
+					jenis: biayaOperasional.jenis,
+					jumlah: biayaOperasional.jumlah,
+					tanggal: biayaOperasional.tanggal,
+					catatan: biayaOperasional.catatan
+				})
+				.from(biayaOperasional)
+				.where(
+					and(
+						isNull(biayaOperasional.deletedAt),
+						gte(biayaOperasional.tanggal, startYmd),
+						lte(biayaOperasional.tanggal, endYmd)
+					)
+				)
+				.orderBy(desc(biayaOperasional.tanggal), desc(biayaOperasional.createdAt)),
+			db
+				.select({
+					total: sql<string>`COALESCE(SUM(${biayaOperasional.jumlah}::numeric), 0)`
+				})
+				.from(biayaOperasional)
+				.where(
+					and(
+						isNull(biayaOperasional.deletedAt),
+						gte(biayaOperasional.tanggal, prevStartYmd),
+						lte(biayaOperasional.tanggal, prevEndYmd)
+					)
+				)
+		]);
+
+		operationalCosts = opCostsRows.map((r) => ({
+			id: r.id,
+			jenis: r.jenis,
+			jumlah: Number(r.jumlah || 0),
+			tanggal: r.tanggal,
+			catatan: r.catatan ?? null
+		}));
+		prevOperationalCostTotal = Number(prevOpCostsResult[0]?.total || 0);
+	} catch (err) {
+		console.error('Failed to query biaya_operasional:', err);
+	}
+
 	const operationalCostTotal = operationalCosts.reduce((sum, r) => sum + r.jumlah, 0);
-	const prevOperationalCostTotal = Number(prevOpCostsResult[0]?.total || 0);
 
 	const marginData = await getMarginSummary(range.start, range.end);
 	const grossProfit = sales.total - marginData.hpp;
