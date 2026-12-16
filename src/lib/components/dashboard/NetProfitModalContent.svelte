@@ -102,14 +102,18 @@
 		<div class="rounded-lg border bg-muted/30 p-3">
 			<p class="text-[11px] font-medium text-muted-foreground">Total Penjualan</p>
 			<p class="mt-0.5 text-sm font-bold">{fmtIDR(totalPenjualan)}</p>
-			<p class="mt-0.5 text-[10px] text-muted-foreground">Pesanan pelanggan lunas</p>
+			<p class="mt-0.5 text-[10px] text-muted-foreground">
+				Pesanan pelanggan lunas · <a href="/orders" class="text-primary underline">Lihat sumber</a>
+			</p>
 		</div>
 		<div class="hidden text-center text-base font-bold text-muted-foreground sm:block">−</div>
 
 		<div class="rounded-lg border bg-muted/30 p-3">
 			<p class="text-[11px] font-medium text-muted-foreground">Biaya Produksi Terjual</p>
 			<p class="mt-0.5 text-sm font-bold">{fmtIDR(biayaProduksiTerjual)}</p>
-			<p class="mt-0.5 text-[10px] text-muted-foreground">Biaya per kg × kg terjual</p>
+			<p class="mt-0.5 text-[10px] text-muted-foreground">
+				Dihitung otomatis dari harga singkong, hasil produksi, dan kg tepung terjual · <a href="/production" class="text-primary underline">Lihat sumber</a>
+			</p>
 		</div>
 		<div class="hidden text-center text-base font-bold text-muted-foreground sm:block">=</div>
 

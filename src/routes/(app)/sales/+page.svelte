@@ -714,6 +714,24 @@
 								</p>
 
 								<div class="grid gap-3 sm:grid-cols-2">
+									<div class="space-y-1 sm:col-span-2">
+										<label for="weighingProductId" class="block text-xs font-medium text-muted-foreground">
+											Produk yang Ditimbang <span class="text-destructive">*</span>
+										</label>
+										<select
+											id="weighingProductId"
+											name="productId"
+											required
+											class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+										>
+											{#each data.products as prod}
+												<option value={prod.id}>{prod.name} ({prod.code})</option>
+											{:else}
+												<option value="" disabled>Belum ada produk aktif</option>
+											{/each}
+										</select>
+									</div>
+
 									<div class="space-y-1">
 										<label for="weigherName" class="block text-xs font-medium text-muted-foreground">
 											Nama Penimbang <span class="text-destructive">*</span>
@@ -773,6 +791,24 @@
 								</p>
 
 								<div class="grid gap-3 sm:grid-cols-2">
+									<div class="space-y-1 sm:col-span-2">
+										<label for="weighingProductId" class="block text-xs font-medium text-muted-foreground">
+											Produk yang Ditimbang <span class="text-destructive">*</span>
+										</label>
+										<select
+											id="weighingProductId"
+											name="productId"
+											required
+											class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+										>
+											{#each data.products as prod}
+												<option value={prod.id}>{prod.name} ({prod.code})</option>
+											{:else}
+												<option value="" disabled>Belum ada produk aktif</option>
+											{/each}
+										</select>
+									</div>
+
 									<div class="space-y-1">
 										<label for="buyerName" class="block text-xs font-medium text-muted-foreground">
 											Nama Pembeli <span class="text-destructive">*</span>

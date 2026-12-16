@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { curveMonotoneX } from 'd3-shape';
-	import { Area, AreaChart, LinearGradient } from 'layerchart';
+	import { curveLinear } from 'd3-shape';
+	import { LineChart } from 'layerchart';
 	import * as Card from '$lib/components/ui/card';
 	import * as Chart from '$lib/components/ui/chart';
 	import SkeletonWidget from './SkeletonWidget.svelte';
@@ -91,13 +91,21 @@
 			<div class="flex h-52 items-center justify-center text-sm text-muted-foreground">{emptyText}</div>
 		{:else}
 			<Chart.Container {config} class="h-52 w-full aspect-auto">
-				<AreaChart
+				<LineChart
 					data={chartData}
 					x="dateObj"
 					{series}
+					points
 					yDomain={[0, maxY]}
 					padding={{ left: 52, right: 12, top: 10, bottom: 24 }}
 					props={{
+						spline: {
+							curve: curveLinear,
+							'stroke-width': 2
+						},
+						points: {
+							r: 4
+						},
 						xAxis: {
 							format: formatShortDate,
 							tickSpacing: 88
@@ -112,21 +120,6 @@
 						}
 					}}
 				>
-					{#snippet marks({ context })}
-						{#each context.series.visibleSeries as s (s.key)}
-							<LinearGradient stops={[s.color || 'var(--chart-1)', 'transparent']} vertical>
-								{#snippet children({ gradient })}
-									<Area
-										seriesKey={s.key}
-										fill={gradient}
-										fillOpacity={0.28}
-										curve={curveMonotoneX}
-										line={{ stroke: s.color || 'var(--chart-1)', class: 'stroke-2' }}
-									/>
-								{/snippet}
-							</LinearGradient>
-						{/each}
-					{/snippet}
 					{#snippet tooltip()}
 						<Chart.Tooltip labelFormatter={formatTooltipDate}>
 							{#snippet formatter({ value, name, item })}
@@ -146,7 +139,7 @@
 							{/snippet}
 						</Chart.Tooltip>
 					{/snippet}
-				</AreaChart>
+				</LineChart>
 			</Chart.Container>
 		{/if}
 

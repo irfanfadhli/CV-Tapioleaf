@@ -347,7 +347,11 @@
 								{#if item.currentStock <= 0}
 									<p class="mt-0.5 text-[10px] text-destructive font-medium">Stok habis</p>
 								{:else}
-									<p class="mt-0.5 text-[10px] text-muted-foreground">{formatStock(item.currentStock, item.unit)} {item.unit} tersedia</p>
+									<p class="mt-0.5 text-[10px] text-muted-foreground">
+										{item.totalSacks > 0
+											? `${item.totalSacks.toLocaleString('id-ID')} karung tersedia`
+											: `${formatStock(item.currentStock, item.unit)} ${item.unit} tersedia`}
+									</p>
 								{/if}
 								{#if item.currentStock <= 0}
 									<button

@@ -2,7 +2,7 @@ import { and, eq, ne, desc, isNull, sql, gte, lte } from 'drizzle-orm';
 import { db } from '../db';
 import { cassavaReceipts } from '../db/schema/cassava';
 import { suppliers } from '../db/schema/supplier';
-import { productionEntries } from '../db/schema/production';
+import { productionEntries, konsumsiSingkongBatch } from '../db/schema/production';
 
 export async function createReceipt(input: {
 	receiptDate: string; supplierId: string; vehicleNumber: string;
@@ -27,6 +27,7 @@ export async function createReceipt(input: {
 		netWeight: String(net),
 		refraction: String(refrPercent),
 		finalWeight: String(finalW),
+		sisaKg: String(finalW),
 		pricePerKg: String(input.pricePerKg),
 		totalCost: String(cost),
 		notes: input.notes,
@@ -91,6 +92,24 @@ export async function updateReceipt(id: string, input: {
 	driverName?: string; grossWeight: number; taraWeight: number;
 	refraction: number; pricePerKg: number; notes?: string;
 }, userId: string) {
+	const usedInBatch = await db
+		.select({ id: konsumsiSingkongBatch.id })
+		.from(konsumsiSingkongBatch)
+		.innerJoin(productionEntries, eq(konsumsiSingkongBatch.produksiId, productionEntries.id))
+		.where(
+			and(
+				eq(konsumsiSingkongBatch.penerimaanId, id),
+				isNull(konsumsiSingkongBatch.deletedAt),
+				eq(productionEntries.status, 'CONFIRMED'),
+				isNull(productionEntries.deletedAt)
+			)
+		)
+		.limit(1);
+
+	if (usedInBatch.length > 0) {
+		throw new Error('Penerimaan singkong sudah dipakai di batch produksi CONFIRMED dan tidak dapat diubah.');
+	}
+
 	const gross = Number(input.grossWeight);
 	const tara = Number(input.taraWeight);
 	const refrPercent = Number(input.refraction);
@@ -109,6 +128,7 @@ export async function updateReceipt(id: string, input: {
 		netWeight: String(net),
 		refraction: String(refrPercent),
 		finalWeight: String(finalW),
+		sisaKg: String(finalW),
 		pricePerKg: String(input.pricePerKg),
 		totalCost: String(cost),
 		notes: input.notes,
@@ -120,16 +140,23 @@ export async function updateReceipt(id: string, input: {
 export async function deleteReceipt(id: string) {
 	const [receipt] = await db.select().from(cassavaReceipts).where(eq(cassavaReceipts.id, id)).limit(1);
 	if (!receipt) return;
-	const receiptFinal = Number(receipt.finalWeight);
 
-	const [usedResult] = await db.select({ total: sql<string>`COALESCE(SUM(cassava_used_kg::numeric), 0)` }).from(productionEntries).limit(1);
-	const totalUsed = Number(usedResult?.total || 0);
+	const usedInBatch = await db
+		.select({ id: konsumsiSingkongBatch.id })
+		.from(konsumsiSingkongBatch)
+		.innerJoin(productionEntries, eq(konsumsiSingkongBatch.produksiId, productionEntries.id))
+		.where(
+			and(
+				eq(konsumsiSingkongBatch.penerimaanId, id),
+				isNull(konsumsiSingkongBatch.deletedAt),
+				eq(productionEntries.status, 'CONFIRMED'),
+				isNull(productionEntries.deletedAt)
+			)
+		)
+		.limit(1);
 
-	const [remainingResult] = await db.select({ total: sql<string>`COALESCE(SUM(final_weight::numeric), 0)` }).from(cassavaReceipts).where(and(ne(cassavaReceipts.id, id), isNull(cassavaReceipts.deletedAt))).limit(1);
-	const remainingFinal = Number(remainingResult?.total || 0);
-
-	if (remainingFinal < totalUsed) {
-		throw new Error('Tidak bisa menghapus penerimaan ini karena sudah digunakan dalam produksi');
+	if (usedInBatch.length > 0) {
+		throw new Error('Tidak bisa menghapus penerimaan ini karena sudah digunakan dalam batch produksi CONFIRMED');
 	}
 
 	await db.update(cassavaReceipts).set({ deletedAt: new Date() }).where(eq(cassavaReceipts.id, id));

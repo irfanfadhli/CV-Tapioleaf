@@ -150,14 +150,14 @@
 
 	function getTodayWIB(): string {
 		const now = new Date();
-		const wib = new Date(now.getTime() + (7 * 60 * 60 * 1000) - (now.getTimezoneOffset() * 60 * 1000));
+		const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
 		return wib.toISOString().split('T')[0];
 	}
 
 	function getMaxDateWIB(): string {
 		const now = new Date();
-		const wib = new Date(now.getTime() + (7 * 60 * 60 * 1000) - (now.getTimezoneOffset() * 60 * 1000));
-		wib.setDate(wib.getDate() + 14);
+		const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+		wib.setUTCDate(wib.getUTCDate() + 14);
 		return wib.toISOString().split('T')[0];
 	}
 
@@ -175,8 +175,8 @@
 	const minPickupDate = $derived.by(() => {
 		const today = getTodayWIB();
 		if (isShopClosedToday) {
-			const tomorrow = new Date(today + 'T00:00:00');
-			tomorrow.setDate(tomorrow.getDate() + 1);
+			const tomorrow = new Date(today + 'T00:00:00Z');
+			tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 			return tomorrow.toISOString().split('T')[0];
 		}
 		return today;
