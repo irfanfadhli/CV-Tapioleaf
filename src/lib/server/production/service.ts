@@ -1,9 +1,22 @@
 import { and, eq, gte, lte, isNull, or, sql, desc, asc, type SQL } from 'drizzle-orm';
 import { db } from '../db';
 import { products } from '../db/schema/product';
-import { productionEntries } from '../db/schema/production';
+import { productionEntries, konsumsiSingkongBatch } from '../db/schema/production';
+import { cassavaReceipts } from '../db/schema/cassava';
+import { authLogs } from '../db/schema/auth-logs';
+import { allocateCassavaFIFO, calculateBatchHpp, InsufficientCassavaError } from './fifo';
 import { createProductionSchema, productionQuerySchema } from './validation';
 import type { CreateProductionInput, ProductionQuery } from './validation';
+
+export async function getAvailableCassavaKg(): Promise<number> {
+	const [row] = await db
+		.select({
+			total: sql<string>`COALESCE(SUM(${cassavaReceipts.sisaKg}::numeric), 0)`
+		})
+		.from(cassavaReceipts)
+		.where(isNull(cassavaReceipts.deletedAt));
+	return Number(row?.total || 0);
+}
 
 export async function createProduction(input: CreateProductionInput, userId?: string) {
 	const data = createProductionSchema.parse(input);
@@ -13,6 +26,12 @@ export async function createProduction(input: CreateProductionInput, userId?: st
 	const isLate = date < today;
 
 	const cassavaKg = data.cassavaUsedKg || 0;
+	if (cassavaKg > 0) {
+		const availableKg = await getAvailableCassavaKg();
+		if (cassavaKg > availableKg) {
+			throw new InsufficientCassavaError(cassavaKg, availableKg);
+		}
+	}
 	let calculatedYield = data.yieldPercentage;
 	if (!calculatedYield && cassavaKg > 0 && data.quantityKg > 0) {
 		calculatedYield = Math.round((data.quantityKg / cassavaKg) * 100 * 10) / 10;
@@ -83,17 +102,156 @@ export async function updateProduction(
 }
 
 export async function confirmTodayProduction(userId?: string) {
-	const entries = await db.update(productionEntries)
-		.set({
-			status: 'CONFIRMED',
-			confirmedByUserId: userId,
-			confirmedAt: new Date(),
-			updatedAt: new Date()
-		})
-		.where(eq(productionEntries.status, 'DRAFT'))
-		.returning();
+	return await db.transaction(async (tx) => {
+		const drafts = await tx
+			.select()
+			.from(productionEntries)
+			.where(and(eq(productionEntries.status, 'DRAFT'), isNull(productionEntries.deletedAt)))
+			.orderBy(asc(productionEntries.productionDate), asc(productionEntries.createdAt));
 
-	return entries;
+		const confirmedList = [];
+		const now = new Date();
+
+		for (const entry of drafts) {
+			const singkongKg = Number(entry.cassavaUsedKg ?? 0);
+			const hasilTepungKg = Number(entry.tapiocaFlourResult ?? entry.quantityKg ?? 0);
+			const biayaTambahan = Number(entry.biayaTambahan ?? 0);
+
+			let totalBiaya = 0;
+			if (singkongKg > 0) {
+				const lots = await tx
+					.select()
+					.from(cassavaReceipts)
+					.where(and(isNull(cassavaReceipts.deletedAt), sql`${cassavaReceipts.sisaKg}::numeric > 0`))
+					.orderBy(asc(cassavaReceipts.receiptDate), asc(cassavaReceipts.createdAt));
+
+				const { allocations, totalBiaya: biaya } = allocateCassavaFIFO(
+					lots.map((l) => ({
+						id: l.id,
+						sisaKg: Number(l.sisaKg),
+						hargaPerKg: Number(l.pricePerKg),
+						receiptDate: l.receiptDate,
+						createdAt: l.createdAt
+					})),
+					singkongKg
+				);
+				totalBiaya = biaya;
+
+				for (const alloc of allocations) {
+					await tx
+						.update(cassavaReceipts)
+						.set({ sisaKg: String(alloc.remainingSisaKg), updatedAt: now })
+						.where(eq(cassavaReceipts.id, alloc.penerimaanId));
+
+					await tx.insert(konsumsiSingkongBatch).values({
+						produksiId: entry.id,
+						penerimaanId: alloc.penerimaanId,
+						kg: String(alloc.kg),
+						hargaPerKg: String(alloc.hargaPerKg),
+						biaya: String(alloc.biaya)
+					});
+				}
+			}
+
+			const hpp = calculateBatchHpp({
+				biayaBahan: totalBiaya,
+				biayaTambahan,
+				hasilTepungKg,
+				singkongDiprosesKg: singkongKg
+			});
+
+			const [updated] = await tx
+				.update(productionEntries)
+				.set({
+					status: 'CONFIRMED',
+					biayaBahan: String(totalBiaya),
+					hppPerKg: hpp.hppPerKg !== null ? String(hpp.hppPerKg) : null,
+					hitungStatus: hpp.hitungStatus,
+					confirmedByUserId: userId,
+					confirmedAt: now,
+					updatedAt: now
+				})
+				.where(eq(productionEntries.id, entry.id))
+				.returning();
+
+			confirmedList.push(updated);
+
+			await tx.insert(authLogs).values({
+				userId: userId ?? null,
+				email: 'system',
+				event: 'login_success',
+				metadata: {
+					action: 'production_confirm',
+					produksiId: entry.id,
+					biayaBahan: totalBiaya,
+					hppPerKg: hpp.hppPerKg,
+					hitungStatus: hpp.hitungStatus
+				}
+			});
+		}
+
+		return confirmedList;
+	});
+}
+
+export async function reverseProduction(id: string, userId?: string) {
+	return await db.transaction(async (tx) => {
+		const [existing] = await tx
+			.select()
+			.from(productionEntries)
+			.where(and(eq(productionEntries.id, id), isNull(productionEntries.deletedAt)))
+			.limit(1);
+
+		if (!existing) throw new Error('Entry produksi tidak ditemukan');
+		if (existing.status !== 'CONFIRMED') throw new Error('Hanya batch CONFIRMED yang dapat dibatalkan');
+
+		const now = new Date();
+		const allocations = await tx
+			.select()
+			.from(konsumsiSingkongBatch)
+			.where(and(eq(konsumsiSingkongBatch.produksiId, id), isNull(konsumsiSingkongBatch.deletedAt)));
+
+		for (const alloc of allocations) {
+			await tx
+				.update(cassavaReceipts)
+				.set({
+					sisaKg: sql`${cassavaReceipts.sisaKg}::numeric + ${Number(alloc.kg)}`,
+					updatedAt: now
+				})
+				.where(eq(cassavaReceipts.id, alloc.penerimaanId));
+
+			await tx
+				.update(konsumsiSingkongBatch)
+				.set({ deletedAt: now })
+				.where(eq(konsumsiSingkongBatch.id, alloc.id));
+		}
+
+		const [reverted] = await tx
+			.update(productionEntries)
+			.set({
+				status: 'DRAFT',
+				biayaBahan: null,
+				hppPerKg: null,
+				hitungStatus: 'belum_dihitung',
+				confirmedByUserId: null,
+				confirmedAt: null,
+				updatedAt: now
+			})
+			.where(eq(productionEntries.id, id))
+			.returning();
+
+		await tx.insert(authLogs).values({
+			userId: userId ?? null,
+			email: 'system',
+			event: 'login_success',
+			metadata: {
+				action: 'production_reverse',
+				produksiId: id
+			}
+		});
+
+		return reverted;
+	});
 }
 
 export async function deleteProduction(id: string, userId?: string) {

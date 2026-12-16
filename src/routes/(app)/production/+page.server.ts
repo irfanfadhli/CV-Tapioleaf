@@ -14,9 +14,7 @@ export const load: PageServerLoad = async (event) => {
 	const query = Object.fromEntries(event.url.searchParams);
 	const todayItems = await productionService.listProductions({ page: 1, limit: 100, sort: 'productionDate', order: 'desc' } as any);
 
-	const [cassavaIn] = await db.select({ total: sql<string>`COALESCE(SUM(final_weight::numeric), 0)` }).from(cassavaReceipts).where(isNull(cassavaReceipts.deletedAt)).limit(1);
-	const [cassavaOut] = await db.select({ total: sql<string>`COALESCE(SUM(cassava_used_kg::numeric), 0)` }).from(productionEntries).where(isNull(productionEntries.deletedAt)).limit(1);
-	const cassavaStock = Math.max(0, Number(cassavaIn?.total || 0) - Number(cassavaOut?.total || 0));
+	const cassavaStock = await productionService.getAvailableCassavaKg();
 
 	return { todaySummary, products: allProducts.items, query, todayItems: todayItems.items, cassavaStock };
 };

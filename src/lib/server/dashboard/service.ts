@@ -15,13 +15,31 @@ const JKT_OFFSET_MS = 7 * 60 * 60 * 1000;
 const PAID_ORDER_STATUSES = ['PAID', 'PROCESSING', 'SHIPPED', 'COMPLETED'] as const;
 
 export function buildTrendDates(period: Period, now = new Date()): string[] {
-	const days = period === 'month' ? 30 : 7;
 	const jktNow = new Date(now.getTime() + JKT_OFFSET_MS);
-	const endUtcDay = Date.UTC(jktNow.getUTCFullYear(), jktNow.getUTCMonth(), jktNow.getUTCDate());
+	const y = jktNow.getUTCFullYear();
+	const m = jktNow.getUTCMonth();
+	const d = jktNow.getUTCDate();
 	const dates: string[] = [];
-	for (let i = days - 1; i >= 0; i--) {
-		const d = new Date(endUtcDay - i * 86400000);
-		dates.push(d.toISOString().slice(0, 10));
+
+	if (period === 'today') {
+		dates.push(new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10));
+		return dates;
+	}
+
+	if (period === 'week') {
+		const dow = new Date(Date.UTC(y, m, d)).getUTCDay();
+		const diffToMon = dow === 0 ? 6 : dow - 1;
+		const mondayUtc = Date.UTC(y, m, d - diffToMon);
+		for (let i = 0; i < 7; i++) {
+			dates.push(new Date(mondayUtc + i * 86400000).toISOString().slice(0, 10));
+		}
+		return dates;
+	}
+
+	// month: 1st to last day of current month in Asia/Jakarta
+	const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+	for (let day = 1; day <= daysInMonth; day++) {
+		dates.push(new Date(Date.UTC(y, m, day)).toISOString().slice(0, 10));
 	}
 	return dates;
 }
@@ -143,7 +161,12 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const marginTrend = marginTrendResult.status === 'fulfilled' ? marginTrendResult.value : [];
 	const transactions = transactionsResult.status === 'fulfilled' ? transactionsResult.value : [];
 	const categoryDist = categoryResult.status === 'fulfilled' ? categoryResult.value : [];
-	const marginPerProductData = await getMarginPerProduct(range.start, range.end);
+	let marginPerProductData: DashboardData['marginPerProduct'] = [];
+	try {
+		marginPerProductData = await getMarginPerProduct(range.start, range.end);
+	} catch (err) {
+		console.error('Failed to query marginPerProduct:', err);
+	}
 
 	const [userResult] = await Promise.allSettled([getTotalUsers()]);
 	const totalUsers = userResult.status === 'fulfilled' ? userResult.value : 0;
@@ -159,59 +182,96 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 	const prevStartYmd = toJakartaYmd(range.prevStart);
 	const prevEndYmd = toJakartaYmd(range.prevEnd);
 
-	const [opCostsRows, prevOpCostsResult] = await Promise.all([
-		db
-			.select({
-				id: biayaOperasional.id,
-				jenis: biayaOperasional.jenis,
-				jumlah: biayaOperasional.jumlah,
-				tanggal: biayaOperasional.tanggal,
-				catatan: biayaOperasional.catatan
-			})
-			.from(biayaOperasional)
-			.where(
-				and(
-					isNull(biayaOperasional.deletedAt),
-					gte(biayaOperasional.tanggal, startYmd),
-					lte(biayaOperasional.tanggal, endYmd)
-				)
-			)
-			.orderBy(desc(biayaOperasional.tanggal), desc(biayaOperasional.createdAt)),
-		db
-			.select({
-				total: sql<string>`COALESCE(SUM(${biayaOperasional.jumlah}::numeric), 0)`
-			})
-			.from(biayaOperasional)
-			.where(
-				and(
-					isNull(biayaOperasional.deletedAt),
-					gte(biayaOperasional.tanggal, prevStartYmd),
-					lte(biayaOperasional.tanggal, prevEndYmd)
-				)
-			)
-	]);
+	let operationalCosts: Array<{
+		id: string;
+		jenis: string;
+		jumlah: number;
+		tanggal: string;
+		catatan: string | null;
+	}> = [];
+	let prevOperationalCostTotal = 0;
 
-	const operationalCosts = opCostsRows.map((r) => ({
-		id: r.id,
-		jenis: r.jenis,
-		jumlah: Number(r.jumlah || 0),
-		tanggal: r.tanggal,
-		catatan: r.catatan ?? null
-	}));
+	try {
+		const [opCostsRows, prevOpCostsResult] = await Promise.all([
+			db
+				.select({
+					id: biayaOperasional.id,
+					jenis: biayaOperasional.jenis,
+					jumlah: biayaOperasional.jumlah,
+					tanggal: biayaOperasional.tanggal,
+					catatan: biayaOperasional.catatan
+				})
+				.from(biayaOperasional)
+				.where(
+					and(
+						isNull(biayaOperasional.deletedAt),
+						gte(biayaOperasional.tanggal, startYmd),
+						lte(biayaOperasional.tanggal, endYmd)
+					)
+				)
+				.orderBy(desc(biayaOperasional.tanggal), desc(biayaOperasional.createdAt)),
+			db
+				.select({
+					total: sql<string>`COALESCE(SUM(${biayaOperasional.jumlah}::numeric), 0)`
+				})
+				.from(biayaOperasional)
+				.where(
+					and(
+						isNull(biayaOperasional.deletedAt),
+						gte(biayaOperasional.tanggal, prevStartYmd),
+						lte(biayaOperasional.tanggal, prevEndYmd)
+					)
+				)
+		]);
+
+		operationalCosts = opCostsRows.map((r) => ({
+			id: r.id,
+			jenis: r.jenis,
+			jumlah: Number(r.jumlah || 0),
+			tanggal: r.tanggal,
+			catatan: r.catatan ?? null
+		}));
+		prevOperationalCostTotal = Number(prevOpCostsResult[0]?.total || 0);
+	} catch (err) {
+		console.error('Failed to query biaya_operasional:', err);
+	}
+
 	const operationalCostTotal = operationalCosts.reduce((sum, r) => sum + r.jumlah, 0);
-	const prevOperationalCostTotal = Number(prevOpCostsResult[0]?.total || 0);
 
-	const marginData = await getMarginSummary(range.start, range.end);
+	let marginData = { hpp: 0 };
+	let prevMarginData = { hpp: 0 };
+	try {
+		marginData = await getMarginSummary(range.start, range.end);
+		prevMarginData = await getMarginSummary(range.prevStart, range.prevEnd);
+	} catch (err) {
+		console.error('Failed to query marginSummary:', err);
+	}
 	const grossProfit = sales.total - marginData.hpp;
 	const profitTotal = grossProfit - operationalCostTotal;
-	const prevMarginData = await getMarginSummary(range.prevStart, range.prevEnd);
 	const prevProfitTotal = prevSales.total - prevMarginData.hpp - prevOperationalCostTotal;
 	const profitChange = prevProfitTotal > 0 ? ((profitTotal - prevProfitTotal) / prevProfitTotal) * 100 : null;
 	const grossMarginPct = sales.total > 0 ? Math.round((grossProfit / sales.total) * 1000) / 10 : 0;
 	const netMarginPct = sales.total > 0 ? Math.round((profitTotal / sales.total) * 1000) / 10 : 0;
 	const marginPct = sales.total > 0 ? netMarginPct : null;
 
-	const details = await getDashboardDetails(range.start, range.end);
+	let details: Awaited<ReturnType<typeof getDashboardDetails>> = {
+		users: [],
+		sales: [],
+		productions: [],
+		stocks: [],
+		profit: {
+			totalRevenue: sales.total,
+			totalCost: marginData.hpp,
+			grossProfit,
+			marginPct: null,
+			items: []
+		}
+	};
+	try {
+		details = await getDashboardDetails(range.start, range.end);
+	} catch (err) {
+		console.error('Failed to query dashboardDetails:', err);
+	}
 	const detailsWithProfit: DashboardData['details'] = {
 		...details,
 		profit: {
@@ -384,60 +444,27 @@ export async function getProductionTrend(period: Period) {
 }
 
 async function getRecentTransactions() {
-	// Online orders
-	const orderResults = await db.select({
-		id: orders.id,
-		customerName: orders.customerName,
-		totalAmount: orders.totalAmount,
-		status: orders.status,
-		createdAt: orders.createdAt,
-	})
+	const orderResults = await db
+		.select({
+			id: orders.id,
+			customerName: orders.customerName,
+			totalAmount: orders.totalAmount,
+			status: orders.status,
+			createdAt: orders.createdAt
+		})
 		.from(orders)
-		.where(sql`${orders.status} IN ('PAID', 'PENDING')`)
+		.where(inArray(orders.status, ['PAID', 'PENDING', 'PROCESSING', 'SHIPPED', 'COMPLETED']))
 		.orderBy(desc(orders.createdAt))
-		.limit(5);
+		.limit(8);
 
-	// Offline sales
-	const saleResults = await db.select({
-		id: sales.id,
-		buyerName: sales.buyer_name,
-		weigherName: sales.weigher_name,
-		totalPayment: sales.total_payment,
-		status: sales.status,
-		createdAt: sales.created_at,
-	})
-		.from(sales)
-		.where(sql`${sales.status} IN ('confirmed', 'draft')`)
-		.orderBy(desc(sales.created_at))
-		.limit(5);
-
-	// Combine, sort by date, take top 5
-	const combined = [
-		...orderResults.map(r => ({
-			id: r.id,
-			customerName: r.customerName,
-			totalAmount: r.totalAmount,
-			status: r.status,
-			createdAt: r.createdAt,
-			source: 'order' as const,
-		})),
-		...saleResults.map(r => ({
-			id: r.id,
-			customerName: r.weigherName || r.buyerName || 'Penimbangan Tepung',
-			totalAmount: r.totalPayment || '0',
-			status: r.status === 'confirmed' ? 'PAID' : 'PENDING',
-			createdAt: r.createdAt,
-			source: 'sale' as const,
-		})),
-	];
-
-	combined.sort((a, b) => {
-		const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-		const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-		return dateB - dateA;
-	});
-
-	return combined.slice(0, 8);
+	return orderResults.map((r) => ({
+		id: r.id,
+		customerName: r.customerName,
+		totalAmount: r.totalAmount,
+		status: Number(r.totalAmount || 0) <= 0 ? 'TANPA_NILAI' : r.status,
+		createdAt: r.createdAt,
+		source: 'order' as const
+	}));
 }
 
 async function getCategoryDistribution(start: Date, end: Date) {

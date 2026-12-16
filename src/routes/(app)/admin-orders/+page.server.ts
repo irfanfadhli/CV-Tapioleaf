@@ -1,6 +1,12 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
+import { z } from 'zod';
 import * as orderService from '$lib/server/order/service';
+
+const channelSchema = z.object({
+	saluran: z.enum(['online', 'offline']).default('offline'),
+	ongkir: z.coerce.number().int().min(0, 'Ongkir tidak boleh negatif').default(0)
+});
 
 const LIMIT_OPTIONS = [10, 25, 50, 100] as const;
 
@@ -14,15 +20,21 @@ export const load: PageServerLoad = async (event) => {
 	const rawLimit = Number(event.url.searchParams.get('limit') || 25);
 	const limit = LIMIT_OPTIONS.includes(rawLimit as never) ? rawLimit : 25;
 	const status = event.url.searchParams.get('status') || 'all';
+	const saluran = event.url.searchParams.get('saluran') || 'all';
 	const search = event.url.searchParams.get('search') || undefined;
 
 	const result = await orderService.getAdminOrdersCursor({ search, status, limit, cursor, dir });
+	const filteredItems =
+		saluran === 'online' || saluran === 'offline'
+			? result.items.filter((o: any) => (o.saluran || 'offline') === saluran)
+			: result.items;
 	const total = await orderService.getOrderCount(search, status);
 
 	return {
-		orders: result.items,
+		orders: filteredItems,
 		activeProducts,
 		status,
+		saluran,
 		search,
 		limit,
 		total,
@@ -74,6 +86,15 @@ export const actions: Actions = {
 		const customerAddress = formData.get('customerAddress')?.toString().trim() || undefined;
 		const notes = formData.get('notes')?.toString().trim() || undefined;
 		const itemsJson = formData.get('items')?.toString() || '[]';
+		const parsedChannel = channelSchema.safeParse({
+			saluran: formData.get('saluran')?.toString() || 'offline',
+			ongkir: formData.get('ongkir')?.toString() || '0'
+		});
+		if (!parsedChannel.success) {
+			return fail(400, { message: parsedChannel.error.issues[0]?.message || 'Saluran/ongkir tidak valid' });
+		}
+		const saluran = parsedChannel.data.saluran;
+		const ongkir = saluran === 'online' ? parsedChannel.data.ongkir : 0;
 
 		if (!customerName) {
 			return fail(400, { message: 'Nama pelanggan wajib diisi' });
@@ -110,6 +131,8 @@ export const actions: Actions = {
 				customerPhone,
 				customerAddress,
 				notes,
+				saluran,
+				ongkir,
 				items
 			});
 

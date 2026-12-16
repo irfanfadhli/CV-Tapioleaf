@@ -20,7 +20,11 @@ export const POST: RequestHandler = async (event) => {
 
 		await orderService.handleXenditCallback(external_id, invoiceId, status);
 		return json({ received: true });
-	} catch {
-		return json({ error: 'invalid payload' }, { status: 400 });
+	} catch (err) {
+		console.error('Xendit callback error:', err);
+		return json(
+			{ error: err instanceof Error ? err.message : 'invalid payload' },
+			{ status: 400 }
+		);
 	}
 };

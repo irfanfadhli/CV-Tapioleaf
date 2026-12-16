@@ -436,9 +436,10 @@ export async function getOrder(id: string) {
 }
 
 export async function handleXenditCallback(externalId: string, invoiceId: string, status: string) {
-	if (status === 'PAID') {
+	if (status === 'PAID' || status === 'SETTLED') {
 		const [order] = await db.select().from(orders).where(eq(orders.id, externalId)).limit(1);
 		if (!order) throw new Error('Pesanan tidak ditemukan');
+		if (order.status === 'PAID') return;
 
 		// Deduct stock for each order item
 		const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
@@ -572,6 +573,8 @@ export interface CreateOfflineOrderItemInput {
 }
 
 export interface CreateOfflineCashOrderInput {
+	saluran?: 'online' | 'offline';
+	ongkir?: number;
 	customerName: string;
 	customerPhone?: string;
 	customerAddress?: string;
@@ -636,42 +639,62 @@ export async function createOfflineCashOrder(input: CreateOfflineCashOrderInput)
 	}
 
 	const now = new Date();
-	const [order] = await db
-		.insert(orders)
-		.values({
-			userId: null,
-			status: 'PAID',
-			totalAmount: String(totalAmount),
-			customerName: input.customerName || 'Pelanggan Tunai Offline',
-			customerPhone: input.customerPhone || null,
-			customerAddress: input.customerAddress || 'Transaksi Offline (Di Toko / Pabrik)',
-			notes: input.notes ? `[Tunai / Offline] ${input.notes}` : '[Tunai / Offline]',
-			paidAt: now,
-			createdAt: now,
-			updatedAt: now
-		})
-		.returning();
+	const saluran = input.saluran === 'online' ? 'online' : 'offline';
+	const ongkir = saluran === 'online' ? Math.max(0, Math.round(Number(input.ongkir || 0))) : 0;
 
-	for (const item of resolvedItems) {
-		await db.insert(orderItems).values({
-			orderId: order.id,
-			productId: item.product.id,
-			productName: item.product.name,
-			productCode: item.product.code,
-			quantity: String(item.quantity),
-			unitPrice: String(item.unitPrice),
-			unit: item.product.unit
-		});
+	return await db.transaction(async (tx) => {
+		for (const item of resolvedItems) {
+			await tx.execute(sql`SELECT id FROM products WHERE id = ${item.product.id} FOR UPDATE`);
+			const [stockRow] = await tx
+				.select({
+					total: sql<string>`COALESCE(SUM(${stockMovements.quantityChange}::numeric), 0)`
+				})
+				.from(stockMovements)
+				.where(eq(stockMovements.productId, item.product.id));
+			const availableStock = Math.max(0, Number(stockRow?.total || 0));
+			if (item.quantity > availableStock) {
+				throw new Error(`Stok tidak cukup. Sisa stok ${availableStock} karung.`);
+			}
+		}
 
-		// Deduct stock for offline sale
-		await db.insert(stockMovements).values({
-			productId: item.product.id,
-			quantityChange: String(-item.quantity),
-			movementType: 'MANUAL_OUT',
-			note: `Penjualan tunai offline pesanan #${order.id.slice(0, 8)} (${input.customerName || 'Offline'})`,
-			referenceId: order.id
-		});
-	}
+		const [order] = await tx
+			.insert(orders)
+			.values({
+				userId: null,
+				status: 'PAID',
+				totalAmount: String(totalAmount),
+				saluran,
+				ongkir,
+				customerName: input.customerName || 'Pelanggan Tunai Offline',
+				customerPhone: input.customerPhone || null,
+				customerAddress: input.customerAddress || 'Transaksi Offline (Di Toko / Pabrik)',
+				notes: input.notes ? `[Tunai / Offline] ${input.notes}` : '[Tunai / Offline]',
+				paidAt: now,
+				createdAt: now,
+				updatedAt: now
+			})
+			.returning();
 
-	return { orderId: order.id, totalAmount, itemsCount: resolvedItems.length };
+		for (const item of resolvedItems) {
+			await tx.insert(orderItems).values({
+				orderId: order.id,
+				productId: item.product.id,
+				productName: item.product.name,
+				productCode: item.product.code,
+				quantity: String(item.quantity),
+				unitPrice: String(item.unitPrice),
+				unit: item.product.unit
+			});
+
+			await tx.insert(stockMovements).values({
+				productId: item.product.id,
+				quantityChange: String(-item.quantity),
+				movementType: 'MANUAL_OUT',
+				note: `Penjualan tunai ${saluran} pesanan #${order.id.slice(0, 8)} (${input.customerName || 'Offline'})`,
+				referenceId: order.id
+			});
+		}
+
+		return { orderId: order.id, totalAmount, itemsCount: resolvedItems.length };
+	});
 }

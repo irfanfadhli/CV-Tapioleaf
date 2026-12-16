@@ -2,6 +2,7 @@ import type { PageServerLoad } from './$types';
 import { db } from '$lib/server/db';
 import { products, productCategories } from '$lib/server/db/schema/product';
 import { stockMovements } from '$lib/server/db/schema/stock';
+import { sales, saleItems } from '$lib/server/db/schema/sales';
 import { sql, eq, isNull, asc, and } from 'drizzle-orm';
 import { optimizeImageUrl } from '$lib/utils';
 
@@ -39,6 +40,29 @@ export const load: PageServerLoad = async (event) => {
 		.where(eq(productCategories.isActive, true))
 		.orderBy(asc(productCategories.name));
 
+	const sackStats = await db
+		.select({
+			productId: sales.product_id,
+			saleNumber: sales.sale_number,
+			sackCount: sql<number>`count(${saleItems.id})::int`
+		})
+		.from(sales)
+		.leftJoin(saleItems, eq(sales.id, saleItems.sale_id))
+		.where(eq(sales.status, 'confirmed'))
+		.groupBy(sales.product_id, sales.sale_number);
+
+	const sackMap = new Map<string, number>();
+	for (const stat of sackStats) {
+		if (stat.productId) {
+			const current = sackMap.get(stat.productId) ?? 0;
+			if (stat.saleNumber?.startsWith('TMB-')) {
+				sackMap.set(stat.productId, current + Number(stat.sackCount || 0));
+			} else {
+				sackMap.set(stat.productId, current - Number(stat.sackCount || 0));
+			}
+		}
+	}
+
 	return {
 		items: items.map(i => {
 			const isFlour = (i.name || '').toLowerCase().includes('tepung') || (i.name || '').toLowerCase().includes('tapioka');
@@ -47,6 +71,7 @@ export const load: PageServerLoad = async (event) => {
 				unit: isFlour ? 'kg' : (i.unit?.toLowerCase() || 'kg'),
 				imageUrl: optimizeImageUrl(i.imageUrl),
 				currentStock: Number(i.currentStock),
+				totalSacks: Math.max(0, sackMap.get(i.id) ?? 0),
 				label: i.label ?? null,
 				categoryName: i.categoryName ?? null
 			};
