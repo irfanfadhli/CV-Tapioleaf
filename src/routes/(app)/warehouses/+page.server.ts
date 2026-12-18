@@ -7,7 +7,8 @@ import { cassavaReceipts } from '$lib/server/db/schema/cassava';
 import { productionEntries } from '$lib/server/db/schema/production';
 import { products } from '$lib/server/db/schema/product';
 import { sales, saleItems } from '$lib/server/db/schema/sales';
-import { sql, eq, isNull, and } from 'drizzle-orm';
+import { orders, orderItems } from '$lib/server/db/schema/order';
+import { sql, eq, isNull, and, inArray } from 'drizzle-orm';
 
 export const load: PageServerLoad = async (event) => {
 	try {
@@ -56,6 +57,24 @@ export const load: PageServerLoad = async (event) => {
 					// Fallback jika ada kode lain tapi status confirmed
 					sackMap.set(stat.productId, current + Number(stat.sackCount || 0));
 				}
+			}
+		}
+
+		// 3) Kurangi jumlah karung dari pesanan online/offline yang sudah lunas
+		const paidOrderSacks = await db
+			.select({
+				productId: orderItems.productId,
+				qty: sql<string>`COALESCE(SUM(${orderItems.quantity}::numeric), 0)`
+			})
+			.from(orderItems)
+			.innerJoin(orders, eq(orderItems.orderId, orders.id))
+			.where(inArray(orders.status, ['PAID', 'PROCESSING', 'SHIPPED', 'COMPLETED']))
+			.groupBy(orderItems.productId);
+
+		for (const row of paidOrderSacks) {
+			if (row.productId) {
+				const current = sackMap.get(row.productId) ?? 0;
+				sackMap.set(row.productId, Math.max(0, current - Math.round(Number(row.qty || 0))));
 			}
 		}
 
