@@ -427,6 +427,7 @@
 						<th class="px-4 py-3 text-left font-medium text-muted-foreground">
 							{activeTab === 'weighing' ? 'No. Timbangan' : activeTab === 'sale' ? 'No. Nota Penjualan' : 'No. Dokumen'}
 						</th>
+						<th class="px-4 py-3 text-left font-medium text-muted-foreground">Produk Tepung</th>
 						<th class="px-4 py-3 text-left font-medium text-muted-foreground">Petugas Penimbang</th>
 						{#if activeTab !== 'weighing'}
 							<th class="px-4 py-3 text-left font-medium text-muted-foreground">Pembeli</th>
@@ -457,6 +458,9 @@
 									{/if}
 									<span>{item.sale_number || '-'}</span>
 								</span>
+							</td>
+							<td class="px-4 py-3 text-xs font-medium text-foreground">
+								{data.products.find((p) => p.id === item.product_id)?.name || '-'}
 							</td>
 							<td class="px-4 py-3">
 								<p class="font-medium">{item.weigher_name || '-'}</p>

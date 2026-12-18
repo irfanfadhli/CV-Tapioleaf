@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { FileDown, Users, ShoppingCart, Factory, Package, TrendingUp } from '@lucide/svelte';
+	import { FileDown, Users, ShoppingCart, Factory, Package, TrendingUp, TrendingDown } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '$lib/components/ui/dialog';
 	import KPICard from '$lib/components/dashboard/KPICard.svelte';
@@ -140,13 +140,16 @@
 		/>
 		<KPICard
 			title="Laba Bersih"
-			value={'Rp ' + dashboardData.revenue.total.toLocaleString('id-ID')}
+			value={dashboardData.revenue.total < 0
+				? `-Rp ${Math.abs(dashboardData.revenue.total).toLocaleString('id-ID')}`
+				: `Rp ${dashboardData.revenue.total.toLocaleString('id-ID')}`}
 			subtitle={dashboardData.revenue.margin !== null
 				? `Margin laba ${dashboardData.revenue.margin}%`
-				: 'Rincian laba & HPP'}
+				: 'Rincian laba & biaya'}
 			change={dashboardData.revenue.change}
-			icon={TrendingUp}
-			accentColor="primary"
+			icon={dashboardData.revenue.total < 0 ? TrendingDown : TrendingUp}
+			accentColor={dashboardData.revenue.total < 0 ? 'rose' : 'primary'}
+			alert={dashboardData.revenue.total < 0}
 			loading={loading}
 			{compareLabel}
 			onclick={() => (activeDetail = 'profit')}

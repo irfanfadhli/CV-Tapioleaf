@@ -238,17 +238,43 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 
 	const operationalCostTotal = operationalCosts.reduce((sum, r) => sum + r.jumlah, 0);
 
-	let marginData = { hpp: 0 };
-	let prevMarginData = { hpp: 0 };
+	let cassavaCostTotal = 0;
+	let prevCassavaCostTotal = 0;
 	try {
-		marginData = await getMarginSummary(range.start, range.end);
-		prevMarginData = await getMarginSummary(range.prevStart, range.prevEnd);
+		const [cassavaCostRow, prevCassavaCostRow] = await Promise.all([
+			db
+				.select({
+					total: sql<string>`COALESCE(SUM(${cassavaReceipts.totalCost}::numeric), 0)`
+				})
+				.from(cassavaReceipts)
+				.where(
+					and(
+						isNull(cassavaReceipts.deletedAt),
+						gte(cassavaReceipts.receiptDate, range.start),
+						lte(cassavaReceipts.receiptDate, range.end)
+					)
+				),
+			db
+				.select({
+					total: sql<string>`COALESCE(SUM(${cassavaReceipts.totalCost}::numeric), 0)`
+				})
+				.from(cassavaReceipts)
+				.where(
+					and(
+						isNull(cassavaReceipts.deletedAt),
+						gte(cassavaReceipts.receiptDate, range.prevStart),
+						lte(cassavaReceipts.receiptDate, range.prevEnd)
+					)
+				)
+		]);
+		cassavaCostTotal = Number(cassavaCostRow[0]?.total || 0);
+		prevCassavaCostTotal = Number(prevCassavaCostRow[0]?.total || 0);
 	} catch (err) {
-		console.error('Failed to query marginSummary:', err);
+		console.error('Failed to query cassavaReceipts cost:', err);
 	}
-	const grossProfit = sales.total - marginData.hpp;
+	const grossProfit = sales.total - cassavaCostTotal;
 	const profitTotal = grossProfit - operationalCostTotal;
-	const prevProfitTotal = prevSales.total - prevMarginData.hpp - prevOperationalCostTotal;
+	const prevProfitTotal = prevSales.total - prevCassavaCostTotal - prevOperationalCostTotal;
 	const profitChange = prevProfitTotal > 0 ? ((profitTotal - prevProfitTotal) / prevProfitTotal) * 100 : null;
 	const grossMarginPct = sales.total > 0 ? Math.round((grossProfit / sales.total) * 1000) / 10 : 0;
 	const netMarginPct = sales.total > 0 ? Math.round((profitTotal / sales.total) * 1000) / 10 : 0;
@@ -261,7 +287,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		stocks: [],
 		profit: {
 			totalRevenue: sales.total,
-			totalCost: marginData.hpp,
+			totalCost: cassavaCostTotal,
 			grossProfit,
 			marginPct: null,
 			items: []
@@ -277,7 +303,7 @@ export async function getDashboardData(periodStr: string): Promise<DashboardData
 		profit: {
 			...details.profit,
 			totalRevenue: sales.total,
-			totalCost: marginData.hpp,
+			totalCost: cassavaCostTotal,
 			grossProfit,
 			operationalCostTotal,
 			netProfit: profitTotal,
@@ -555,12 +581,23 @@ async function getMarginSummary(start: Date, end: Date) {
 }
 
 export async function getMarginPerProduct(start: Date, end: Date) {
-	const [aggregates, activeProducts, rawHppPerKg] = await Promise.all([
+	const [aggregates, activeProducts, cassavaCostRow] = await Promise.all([
 		queryProductMarginAggregates(start, end),
 		db.select({ name: products.name })
 			.from(products)
 			.where(and(isNull(products.deletedAt), eq(products.isActive, true))),
-		getPeriodHppPerKg(start, end)
+		db
+			.select({
+				total: sql<string>`COALESCE(SUM(${cassavaReceipts.totalCost}::numeric), 0)`
+			})
+			.from(cassavaReceipts)
+			.where(
+				and(
+					isNull(cassavaReceipts.deletedAt),
+					gte(cassavaReceipts.receiptDate, start),
+					lte(cassavaReceipts.receiptDate, end)
+				)
+			)
 	]);
 
 	const map = new Map(aggregates.map((a) => [a.name, a]));
@@ -570,14 +607,18 @@ export async function getMarginPerProduct(start: Date, end: Date) {
 		}
 	}
 
-	const mapped = Array.from(map.values()).map((r) => {
-		// Bebankan HPP sesuai jumlah kg yang terjual: HPP penjualan = jumlah kg terjual * HPP per kg
-		const hpp = Math.round(r.soldQty * rawHppPerKg) + r.cost;
-		const profit = r.revenue - hpp;
+	const rows = Array.from(map.values());
+	const totalRevenue = rows.reduce((sum, r) => sum + r.revenue, 0);
+	const totalCassavaCost = Number(cassavaCostRow[0]?.total || 0);
+
+	const mapped = rows.map((r) => {
+		const allocatedCost =
+			totalRevenue > 0 ? Math.round((r.revenue / totalRevenue) * totalCassavaCost) : 0;
+		const profit = r.revenue - allocatedCost;
 		return {
 			name: r.name,
 			revenue: r.revenue,
-			cost: hpp,
+			cost: allocatedCost,
 			profit,
 			margin: r.revenue > 0 ? Math.round((profit / r.revenue) * 100 * 10) / 10 : 0,
 		};
