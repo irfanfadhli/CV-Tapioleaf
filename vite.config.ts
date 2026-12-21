@@ -5,6 +5,9 @@ import { sveltekit } from '@sveltejs/kit/vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
+	ssr: {
+		noExternal: ['layerchart', '@dagrejs/dagre']
+	},
 	server: {
 		allowedHosts: ['shredder-radiator-legible.ngrok-free.dev']
 	},
