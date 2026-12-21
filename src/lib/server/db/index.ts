@@ -5,4 +5,10 @@ import { env } from '$env/dynamic/private';
 
 if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
 
-export const db = drizzle(new Pool({ connectionString: env.DATABASE_URL }), { schema });
+const pool = new Pool({
+	connectionString: env.DATABASE_URL,
+	max: 1,
+	idleTimeoutMillis: 10000
+});
+
+export const db = drizzle(pool, { schema });
