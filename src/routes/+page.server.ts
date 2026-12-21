@@ -11,7 +11,8 @@ export const load: PageServerLoad = async (event) => {
 		'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
 	});
 
-	const items = await db.select({
+	try {
+		const items = await db.select({
 		id: products.id,
 		code: products.code,
 		name: products.name,
@@ -79,4 +80,12 @@ export const load: PageServerLoad = async (event) => {
 		categories,
 		user: event.locals.user ? { name: event.locals.user.name, email: event.locals.user.email, role: event.locals.user.role } : null
 	};
+	} catch (err) {
+		console.error('Failed to load landing page data:', err);
+		return {
+			items: [],
+			categories: [],
+			user: event.locals.user ? { name: event.locals.user.name, email: event.locals.user.email, role: event.locals.user.role } : null
+		};
+	}
 };
