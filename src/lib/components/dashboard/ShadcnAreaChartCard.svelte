@@ -1,10 +1,17 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
-	import { curveLinear } from 'd3-shape';
-	import { LineChart } from 'layerchart';
+	import { onMount, type Snippet } from 'svelte';
 	import * as Card from '$lib/components/ui/card';
 	import * as Chart from '$lib/components/ui/chart';
 	import SkeletonWidget from './SkeletonWidget.svelte';
+
+	let LineChartComp: any = $state(null);
+	let curveLinearFn: any = $state(null);
+
+	onMount(async () => {
+		const [lc, d3] = await Promise.all([import('layerchart'), import('d3-shape')]);
+		LineChartComp = lc.LineChart;
+		curveLinearFn = d3.curveLinear;
+	});
 
 	export type AreaSeriesItem = {
 		key: string;
@@ -89,9 +96,11 @@
 			<SkeletonWidget height="h-52" />
 		{:else if chartData.length === 0 || series.length === 0}
 			<div class="flex h-52 items-center justify-center text-sm text-muted-foreground">{emptyText}</div>
+		{:else if !LineChartComp}
+			<SkeletonWidget class="h-52" />
 		{:else}
 			<Chart.Container {config} class="h-52 w-full aspect-auto">
-				<LineChart
+				<LineChartComp
 					data={chartData}
 					x="dateObj"
 					{series}
@@ -100,7 +109,7 @@
 					padding={{ left: 52, right: 12, top: 10, bottom: 24 }}
 					props={{
 						spline: {
-							curve: curveLinear,
+							curve: curveLinearFn,
 							'stroke-width': 2
 						},
 						points: {
@@ -139,7 +148,7 @@
 							{/snippet}
 						</Chart.Tooltip>
 					{/snippet}
-				</LineChart>
+				</LineChartComp>
 			</Chart.Container>
 		{/if}
 
